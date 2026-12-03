@@ -119,8 +119,8 @@ class LearningTests(Base):
         self.assertEqual(self.store.get(mid)["status"], "needs_recheck")
 
     def test_open_bugs_saved(self):
-        res = [CaseResult(case_id="TC1", verdict="FAIL", expected="$40", actual="$34"),
-               CaseResult(case_id="TC2", verdict="FAIL", known_bug=2, actual="x"),
+        res = [CaseResult(case_id="TC1", verdict="FAIL", expected="$40", actual="$34", evidence=["tc1.png"], reproduced=True),
+               CaseResult(case_id="TC2", verdict="FAIL", known_bug=2, actual="x", evidence=["tc2.png"], reproduced=True),
                CaseResult(case_id="TC3", verdict="PASS")]
         ids = self.mem.record_open_bugs(res, "run1", 180966)
         self.assertEqual(len(ids), 1)
@@ -189,7 +189,7 @@ class EndOfRun(Base):
     def test_finish(self):
         st = RunState(Path(self.tmp.name) / "run")
         st.set_plan(TestPlan(task_id=1, cases=[PlannedCase(id="TC1", title="t")]))
-        st.set_result(CaseResult(case_id="TC1", verdict="FAIL", expected="a", actual="b"))
+        st.set_result(CaseResult(case_id="TC1", verdict="FAIL", expected="a", actual="b", evidence=["x.png"], reproduced=True))
         p1 = self.mem.propose("lesson", "good lesson")
         p2 = self.mem.propose("lesson", "bad lesson entirely different")
         answers = iter(["y", "n"])

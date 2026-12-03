@@ -603,8 +603,12 @@ def cmd_correct(settings, run_dir: Path, case_id: str, verdict: str, why: str, g
     pack = load_pack(settings.packs_dir / pack_slug) if pack_slug else _pack_for_run(settings, state.plan)
     mem = open_memory(settings, pack)
     area = next((c.area for c in state.plan.cases if c.id == case_id), None)
-    mid = mem.correction(case_id, old.verdict, verdict, why, area=area, run_id=state.dir.name,
-                         linked_issue=state.plan.task_id, general=general)
+    try:
+        mid = mem.correction(case_id, old.verdict, verdict, why, area=area, run_id=state.dir.name,
+                             linked_issue=state.plan.task_id, general=general)
+    except ValueError as e:                  # credential or e-mail in the text: lessons never hold those
+        print(f"Not saved: {e}. Reword the reason without logins or e-mail addresses.")
+        return 1
     fixed = CaseResult.model_validate({**old.model_dump(), "verdict": verdict,
                                        "note": f"{old.note or ''} Corrected by user: {why}".strip()})
     state.set_result(fixed)

@@ -261,7 +261,7 @@ class CoordinatorTests(unittest.TestCase):
 
     def test_crash_marks_case_and_continues(self):
         def flaky(app, brief, state):
-            raise ConnectionError("LLM down")
+            raise RuntimeError("browser crashed")      # not a model outage (those pause the run: test_retries_orphans_usage)
         res = run_plan(self.plan(), self.state, {"portal": flaky, "crm": flaky}, lambda *a: None)
         self.assertEqual(res["TC1"].verdict, "AGENT INCOMPLETE")
         self.assertEqual(len(res), 3)          # the run went on past the crash

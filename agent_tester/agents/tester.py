@@ -633,8 +633,15 @@ class TesterSession:
             message; after a reload the old value is back (silent reject)" or "Print opens in a new tab".
             Only what you saw on the page. No record ids, names or passwords."""
             from .. import learned
-            line = learned.record_behaviour(s.state.data.get("pack_root"), s.brief.get("area"), s.app,
-                                            redact(text), s.case_id)
+            # Kept for this run; the coordinator saves it to the pack only if the case PASSES (a stuck or failed
+            # case teaches the pack nothing).
+            body = learned.scrub(redact(text))[:600]
+            line = None
+            if len(body) >= 12:
+                pend = s.state.data.setdefault("pending_behaviour", {}).setdefault(s.case_id, [])
+                if not any(p["text"] == body for p in pend):
+                    pend.append({"area": s.brief.get("area"), "app": s.app, "text": body})
+                    line = body
             s.state.log_action(case_id=s.case_id, app=s.app, tool="note_behaviour", args={"text": redact(text)[:2000]},
                                plan_step=s.current_step)
             return {"saved": bool(line)} if line else {"saved": False, "note": "already known or too short"}

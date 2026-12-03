@@ -227,13 +227,26 @@ def _learned(ctx) -> dict:
         return {}
 
 
+_FIELD_NAME = re.compile(r"^[\w .:\-\[\]#/()]{1,60}$")
+
+
+def _field_names_only(fields) -> bool:
+    """learned_logins.json holds field names/ids/labels only. A value that looks like an e-mail, a credential, a
+    host or a record number (or is not a short identifier at all) is refused, so a real login can never land here."""
+    from agent_tester.lessons import refuse_reason
+    return isinstance(fields, dict) and all(
+        isinstance(v, str) and _FIELD_NAME.match(v) and not refuse_reason(v) for v in fields.values())
+
+
 def _save_learned(ctx, fields: dict) -> None:
     """Record the login form that worked for this app (field names only, no secrets) in the knowledge files."""
     p = _learned_path(ctx)
     if not p or not fields.get("user") or os.environ.get("LOGIN_LEARN") == "0":
         return
-    data = _learned(ctx)
-    if data.get(ctx.app) != fields:
+    if not _field_names_only(fields):
+        return                                          # never write anything that could be a login detail
+    data = {k: v for k, v in _learned(ctx).items() if _field_names_only(v)}    # also drops old bad entries
+    if data.get(ctx.app) != fields or data != _learned(ctx):
         data[ctx.app] = fields
         try:
             p.write_text(json.dumps(data, indent=2))

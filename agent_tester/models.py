@@ -136,3 +136,4 @@ class CaseResult(BaseModel):
     bug_draft_ids: list[str] = Field(default_factory=list)
     severity: Literal["Critical", "High", "Medium", "Low"] | None = None   # for a new bug draft
     bug_title: str | None = None                                           # short bug title for the draft
+    reproduced: bool = False        # a second attempt of this case in the same run failed the same way (set by code)

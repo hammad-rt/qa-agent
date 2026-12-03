@@ -10,7 +10,7 @@ import re
 from pathlib import Path
 
 from .embed import cosine
-from .store import MemoryStore, public
+from .store import MemoryStore, UnsafeMemory, public
 
 KIND_ORDER = {"lesson": 0, "recipe": 1, "known_bug": 2, "open_bug_found": 3, "fact": 4, "resource": 5}
 
@@ -31,6 +31,7 @@ class Memory:
         self.slug = pack_slug
         self.project = f"project:{pack_slug}"
         self.scopes = ["core", self.project]       # never load another project's memories
+        self.context: dict = {}                    # env label + deploy check of this run (set by the coordinator)
 
     # ---- gap resolver interface (resources) ---------------------------------------
     def get(self, scope: str, key: str) -> dict | None:
@@ -70,13 +71,16 @@ class Memory:
     def as_prompt(rows: list[dict]) -> str:
         if not rows:
             return "(no saved lessons yet)"
-        return "\n".join(f"[{r['id']}] ({r['kind']}{', ' + r['area'] if r.get('area') else ''}) {r['text']}" for r in rows)
+        return "\n".join(f"[{r['id']}] ({r['kind']}{', ' + r['area'] if r.get('area') else ''}) {r['text']}"
+                         + (f" (conflicts with #{r['conflict_with']} seen on another environment or deploy; verify)"
+                            if r.get("conflict_with") else "") for r in rows)
 
     # ---- writing ------------------------------------------------------------------
     def correction(self, case_id: str, given: str, correct: str, why: str, *, area: str | None = None,
                    run_id: str | None = None, linked_issue: int | None = None, general: bool = False) -> int:
         """User corrected a verdict: saved as an active lesson immediately (tech spec 7.3.1)."""
-        text = f"{why.strip()} (verdict should be {correct}, not {given}; case {case_id})"
+        from ..learned import scrub          # a person's correction may name an order or a host: strip them, keep the point
+        text = scrub(f"{why.strip()} (verdict should be {correct}, not {given}; case {case_id})")
         return self.store.add("lesson", self.project, text, "user_correction", area=area,
                               applies_when="general" if general else None, linked_issue=linked_issue,
                               evidence=run_id)
@@ -90,7 +94,8 @@ class Memory:
         if dupes:
             return dupes[0]["id"]
         return self.store.add(kind, self.project, text, "agent_proposal", area=area, applies_when=applies_when,
-                              evidence=evidence, linked_issue=linked_issue, status="proposed")
+                              evidence=evidence, linked_issue=linked_issue, status="proposed",
+                              env_label=self.context.get("env"), deploy_check=self.context.get("deploy"))
 
     def pending(self) -> list[dict]:
         return sorted((public(r) for r in self.store.query(self.scopes, statuses=("proposed",))), key=lambda r: r["id"])
@@ -98,6 +103,26 @@ class Memory:
     def approve(self, ids: list[int]) -> None:
         for i in ids:
             self.store.set_status(i, "active")
+            self.settle(i)
+
+    def settle(self, mid: int) -> None:
+        """A newly confirmed lesson that says the opposite of an active one. Same environment label and deploy
+        check on both: the older one is retired. Otherwise (different or unknown) both stay and each points at
+        the other, so they are shown with a "verify" flag instead of one silently winning."""
+        from ..lessons import contradicts, same_conditions
+        new = self.store.get(mid)
+        if not new or new["kind"] not in ("lesson", "recipe", "fact"):
+            return
+        cond = lambda r: {"env": r.get("env_label"), "deploy": r.get("deploy_check")}  # noqa: E731
+        for old in self.store.query([new["scope"]], [new["kind"]], areas=[new["area"]] if new.get("area") else None):
+            if old["id"] == mid or not contradicts(old["text"], new["text"]):
+                continue
+            if same_conditions(cond(old), cond(new)):
+                self.store.set_status(old["id"], "retired")
+            else:
+                self.store.db.execute("UPDATE memories SET conflict_with = ? WHERE id = ?", (mid, old["id"]))
+                self.store.db.execute("UPDATE memories SET conflict_with = ? WHERE id = ?", (old["id"], mid))
+                self.store.db.commit()
 
     def reject(self, ids: list[int]) -> None:
         for i in ids:
@@ -112,13 +137,37 @@ class Memory:
         return r
 
     def record_open_bugs(self, results: list, run_id: str, task_id: int) -> list[int]:
-        """End of run: new FAILs (not matching a known bug) saved as open_bug_found."""
+        """End of run: a new FAIL (not a known bug) becomes an active open_bug_found only when the judge confirmed it
+        with evidence AND it reproduced: the same case failed the same way on another attempt in this run
+        (`reproduced`), or an earlier unconfirmed sighting of the same failure exists from a previous run. A first
+        sighting is kept as `needs_recheck` (never loaded into prompts) so the next failure can confirm it."""
+        from ..lessons import key_words, overlap
         ids = []
         for r in results:
             if r is None or r.verdict != "FAIL" or r.known_bug:
                 continue
+            if not (r.actual or "").strip() or not r.evidence:
+                continue                              # no judge evidence: not a confirmed finding
             text = f"{r.case_id} on #{task_id}: expected {r.expected}; actual {r.actual}".strip()
-            ids.append(self.store.add("open_bug_found", self.project, text, "run_end", linked_issue=task_id, evidence=run_id))
+            kw = {"env_label": self.context.get("env"), "deploy_check": self.context.get("deploy")}
+            seen = [c for c in self.store.query(self.scopes, ["open_bug_found"], statuses=("needs_recheck",))
+                    if c.get("source") == "run_unconfirmed" and c.get("linked_issue") == task_id
+                    and c["text"].startswith(f"{r.case_id} on #") and c.get("evidence") != run_id
+                    and overlap(key_words(c["text"]), key_words(text)) >= 0.5]
+            try:
+                if r.reproduced:
+                    ids.append(self.store.add("open_bug_found", self.project, text, "run_end", linked_issue=task_id,
+                                              evidence=run_id, **kw))
+                elif seen:
+                    self.store.set_status(seen[0]["id"], "active")
+                    self.store.db.execute("UPDATE memories SET source = 'run_end' WHERE id = ?", (seen[0]["id"],))
+                    self.store.db.commit()
+                    ids.append(seen[0]["id"])
+                else:
+                    self.store.add("open_bug_found", self.project, text, "run_unconfirmed", linked_issue=task_id,
+                                   evidence=run_id, status="needs_recheck", **kw)
+            except UnsafeMemory:
+                continue
         return ids
 
     def recheck_linked(self, issue_is_closed) -> list[int]:

@@ -1120,6 +1120,9 @@ class TesterSession:
                 # "ok" for a call that failed (#183498 TC1: a type into a read-only field timed out)
                 self.state.set_outcome(seq, f"error: {err}")
             self._pending_seq = None
+            mu = re.search(r"Page URL:\s*(\S+)", text or "")
+            if mu:
+                self.page_url = mu.group(1)          # for the case ledger
             blocked = self._check_page_site(tool.name, text)
             if blocked:
                 return {"error": blocked}
@@ -1147,12 +1150,39 @@ class TesterSession:
             self.state.log_action(case_id=self.case_id, app=self.app, tool="guidance", args={},
                                   plan_step=self.current_step, outcome="user guidance delivered")
             self.state.checkpoint(f"{self.case_id} ({self.app}): guidance from the user delivered to the agent")
+        TesterSession._add_ledger(self, contents)
         notes = getattr(self, "_guidance_notes", [])
         if notes and contents is not None:           # ADK rebuilds the request each call: keep the notes in view
             from google.genai import types as _gt
             contents.append(_gt.Content(role="user", parts=[_gt.Part(
                 text="\n\n".join(notes) + "\nApply this now, in your current step, and keep following it.")]))
         return None
+
+    def _add_ledger(self, contents) -> None:
+        """Append the case ledger as the last message (after the history, so the static prefix is unchanged).
+        Never lets a ledger problem break the run."""
+        from . import case_ledger as CL
+        if contents is None or not CL.enabled():
+            return
+        try:
+            led = CL.build(self.state, getattr(self, "case_id", ""), getattr(self, "brief", None),
+                           getattr(self, "result", None), getattr(self, "page_url", ""))
+            if not CL.has_content(led):
+                return
+            text = CL.render(led, tuple(getattr(self, "keep_emails", ()) or ()))
+            from google.genai import types as _gt
+            contents.append(_gt.Content(role="user", parts=[_gt.Part(text=text)]))
+            d = CL.digest(text)
+            if d != getattr(self, "_ledger_digest", None):      # tell the live web view only when it changed
+                self._ledger_digest = d
+                data = getattr(self.state, "data", None)
+                if isinstance(data, dict):
+                    data.setdefault("case_ledgers", {})[led["case_id"]] = {"text": text, "digest": d}
+                CL.trace_event(self.state, {"author": "ledger", "ledger": {
+                    "case_id": led["case_id"], "app": getattr(self, "app", ""), "text": text,
+                    "steps_done": len(led["steps_done"]), "values": len(led["values"])}})
+        except Exception:  # noqa: BLE001
+            log.warning("case ledger skipped", exc_info=True)
 
     def _check_page_site(self, tool_name: str, text: str) -> str | None:
         """The app may send the browser to another site (e.g. a payment page). A site this run hasn't

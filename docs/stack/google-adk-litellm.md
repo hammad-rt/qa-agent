@@ -67,6 +67,7 @@ Known ADK issue: MCP sessions historically could recreate per tool call and clos
 | `TESTER_MAX_TOKENS` | Tester reply budget (smaller to protect context) |
 | `TESTER_KEEP_PAGE_READS` | How many page reads stay in tester history |
 | `TESTER_MAX_PAGE_CHARS` | Truncate page text before it hits the model |
+| `TESTER_CASE_LEDGER` | `1` (default): a code-built case ledger (steps, values, notes, errors, evidence, current URL) is the last model message; `0` = off, as before |
 
 ## Upgrade / security notes
 

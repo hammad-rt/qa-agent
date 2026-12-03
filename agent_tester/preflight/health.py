@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import re
 from concurrent.futures import ThreadPoolExecutor, as_completed
+from concurrent.futures import TimeoutError as FuturesTimeout
 from dataclasses import asdict, dataclass
 from typing import Callable
 from urllib.parse import urljoin, urlparse
@@ -179,6 +180,14 @@ def envs_named_in(text: str) -> list[str]:
 
 def ticket_target_env(pack, ticket: dict | None) -> tuple[list[str], str]:
     """Envs the ticket names, plus a short evidence string. Hosts are matched to pack env URLs."""
+    named, evidence, _strong = _ticket_envs(pack, ticket)
+    return named, evidence
+
+
+def _ticket_envs(pack, ticket: dict | None) -> tuple[list[str], str, set[str]]:
+    """Like ticket_target_env, plus the envs backed by strong evidence (a named ticket field or a
+    pack env host). A bare word in the ticket text ("live", "local", "dev", "production") is weak:
+    tickets mention other environments all the time, so a word alone never stops a run."""
     ticket = ticket or {}
     text = ticket.get("text") or ""
     fields = ticket.get("fields") or {}
@@ -186,8 +195,11 @@ def ticket_target_env(pack, ticket: dict | None) -> tuple[list[str], str]:
     wanted = [str(n).strip().lower() for n in (hint.get("fields") or []) if str(n).strip()]
     named: list[str] = []
     evidence: list[str] = []
+    strong: set[str] = set()
 
-    def add(env: str, why: str):
+    def add(env: str, why: str, sure: bool = False):
+        if env and sure:
+            strong.add(env)
         if env and env not in named:
             named.append(env)
             evidence.append(why)
@@ -197,15 +209,15 @@ def ticket_target_env(pack, ticket: dict | None) -> tuple[list[str], str]:
             continue
         env = normalize_env(val)
         if env:
-            add(env, f"field {name}={val}")
+            add(env, f"field {name}={val}", True)
         else:
             for n in envs_named_in(val):
-                add(n, f"field {name}={val}")
+                add(n, f"field {name}={val}", True)
             origins = pack_env_origins(pack)
             for origin in origins_in_text(val):
                 matches = [e for e, hosts in origins.items() if origin in hosts]
                 if len(matches) == 1:
-                    add(matches[0], f"field {name} host {origin[0]}:{origin[1]}")
+                    add(matches[0], f"field {name} host {origin[0]}:{origin[1]}", True)
 
     # If the pack listed field names, still scan ticket text for names and hosts.
     for env in envs_named_in(text):
@@ -215,7 +227,7 @@ def ticket_target_env(pack, ticket: dict | None) -> tuple[list[str], str]:
     for origin in origins_in_text(text):
         matches = [e for e, hosts in origins.items() if origin in hosts]
         if len(matches) == 1:
-            add(matches[0], f"ticket host {origin[0]}:{origin[1]}")
+            add(matches[0], f"ticket host {origin[0]}:{origin[1]}", True)
             matched_origin = True
         elif len(matches) > 1:
             evidence.append(f"ticket host {origin[0]}:{origin[1]} matches more than one pack env")
@@ -230,10 +242,10 @@ def ticket_target_env(pack, ticket: dict | None) -> tuple[list[str], str]:
         for host, envs in hosts.items():
             if re.search(r"(?<![a-z0-9.-])" + re.escape(host) + r"(?![a-z0-9.-])", lower):
                 if len(envs) == 1:
-                    add(next(iter(envs)), f"ticket host {host}")
+                    add(next(iter(envs)), f"ticket host {host}", True)
                 elif len(envs) > 1:
                     evidence.append(f"ticket host {host} matches more than one pack env")
-    return named, "; ".join(evidence)
+    return named, "; ".join(evidence), strong
 
 
 def run_urls_for(pack, plan, state=None) -> dict[str, str]:
@@ -270,21 +282,43 @@ def login_url(pack, app: str, base: str) -> str | None:
     return urljoin(base if base.endswith("/") else base + "/", path)
 
 
+# Jobs a run cannot do without. The planner already ran before Start, and vision only reads CAPTCHAs,
+# so a server used only by those is a warning, not a stop.
+RUN_JOBS = ("tester", "judge")
+
+
 def _model_urls(settings) -> list[tuple[str, str]]:
     """Unique (base, api_key) for the configured job models."""
+    return [(b, k) for b, k, _need in _model_targets(settings)]
+
+
+def _model_targets(settings) -> list[tuple[str, str, bool]]:
+    """Unique (base, api_key, needed_by_the_run) for the configured job models."""
     from ..config import JOBS, job_model
-    seen, out = set(), []
-    jobs = list(JOBS) + ["default"]
-    for job in jobs:
+    order: list[tuple[str, str]] = []
+    need: dict[tuple[str, str], bool] = {}
+    for job in list(JOBS) + ["default"]:
         if job == "default":
             base, key = settings.llm_base_url, settings.llm_api_key
         else:
             base, _model, key = job_model(settings, job)
-        base = (base or "").rstrip("/")
-        if base and base not in seen:
-            seen.add(base)
-            out.append((base, key or ""))
-    return out
+        item = ((base or "").rstrip("/"), key or "")
+        if not item[0]:
+            continue
+        if item not in need:
+            order.append(item)
+            need[item] = False
+        need[item] = need[item] or job in RUN_JOBS or job == "default"
+    return [(b, k, need[(b, k)]) for b, k in order]
+
+
+def show_url(url: str) -> str:
+    """URL for console and state text: never a user:password@ part or a query string."""
+    u = urlparse(url or "")
+    if not u.scheme or not u.hostname:
+        return url or ""
+    host = u.hostname + (f":{u.port}" if u.port else "")
+    return f"{u.scheme}://{host}{u.path}"
 
 
 def _tracker_probe(settings, plan) -> tuple[str, str, dict]:
@@ -315,9 +349,11 @@ def run_health(settings, pack, plan, ticket=None, get: Getter | None = None,
     def enqueue(kind, target, url, headers=None, block_on_fail=False, soft=False):
         jobs.append((kind, target, url, headers or {}, block_on_fail, soft))
 
-    for base, key in (model_urls if model_urls is not None else _model_urls(settings)):
+    targets = ([(b, k, True) for b, k in model_urls] if model_urls is not None
+               else _model_targets(settings))
+    for base, key, needed in targets:
         headers = {"Authorization": f"Bearer {key}"} if key else {}
-        enqueue("model", base, base + "/models", headers, block_on_fail=True)
+        enqueue("model", show_url(base), base + "/models", headers, block_on_fail=needed)
 
     t_label, t_url, t_hdr = _tracker_probe(settings, plan)
     if t_url:
@@ -334,12 +370,16 @@ def run_health(settings, pack, plan, ticket=None, get: Getter | None = None,
             enqueue("login", f"{app} login", login, soft=True)
 
     # Parallel GETs, each with a short timeout.
+    # requests' timeout is per socket step and does not cover DNS, so the whole batch also has a deadline.
     if jobs:
-        with ThreadPoolExecutor(max_workers=min(8, len(jobs))) as pool:
-            futs = {pool.submit(get, url, timeout=timeout, headers=headers): rest
-                    for (kind, target, url, headers, block_on_fail, soft) in jobs
-                    for rest in [(kind, target, url, block_on_fail, soft)]}
-            for fut in as_completed(futs):
+        pool = ThreadPoolExecutor(max_workers=min(8, len(jobs)))
+        futs = {pool.submit(get, url, timeout=timeout, headers=headers): rest
+                for (kind, target, url, headers, block_on_fail, soft) in jobs
+                for rest in [(kind, target, url, block_on_fail, soft)]}
+        done = set()
+        try:
+            for fut in as_completed(futs, timeout=timeout * 2 + min(5, timeout)):
+                done.add(fut)
                 kind, target, url, block_on_fail, soft = futs[fut]
                 try:
                     probe = fut.result()
@@ -347,6 +387,13 @@ def run_health(settings, pack, plan, ticket=None, get: Getter | None = None,
                     probe = Probe(None, "", f"unreachable ({type(e).__name__})")
                 findings.append(_from_probe(kind, target, url, probe, pack,
                                             block_on_fail=block_on_fail, soft=soft))
+        except FuturesTimeout:
+            for fut, (kind, target, url, block_on_fail, soft) in futs.items():
+                if fut not in done:
+                    findings.append(_from_probe(kind, target, url, Probe(None, "", "no answer in time"), pack,
+                                                block_on_fail=block_on_fail, soft=soft))
+        finally:
+            pool.shutdown(wait=False, cancel_futures=True)
 
     findings += _env_findings(pack, plan, ticket, urls)
     findings += _deploy_findings(pack, urls, get, timeout)
@@ -357,14 +404,22 @@ def run_health(settings, pack, plan, ticket=None, get: Getter | None = None,
 
 def _from_probe(kind, target, url, probe: Probe, pack, *, block_on_fail: bool, soft: bool) -> Finding:
     severity = "warn" if soft or not block_on_fail else "block"
+    url = show_url(url)
     if probe.error:
         text = f"{target} at {url}: {probe.error}"
         return Finding(kind, target, "block" if block_on_fail else "warn", text)
     if probe.status is None:
         return Finding(kind, target, "block" if block_on_fail else "warn",
                        f"{target} at {url}: no response")
+    if kind == "model" and probe.status in (404, 405, 501):
+        # LiteLLM's openai/ route only needs /chat/completions; some gateways don't serve /models.
+        return Finding(kind, target, "warn",
+                       f"model server {url} answered HTTP {probe.status}: model list not served, not confirmed")
     if kind == "model" and probe.status != 200:
-        return Finding(kind, target, "block", f"model server {url} returned HTTP {probe.status}")
+        return Finding(kind, target, "block" if block_on_fail else "warn",
+                       f"model server {url} returned HTTP {probe.status}")
+    if kind == "tracker" and probe.status in (401, 403):
+        return Finding(kind, target, "warn", f"{target} at {url} refused the request (HTTP {probe.status})")
     if probe.status >= 500:
         return Finding(kind, target, severity, f"{target} at {url} returned HTTP {probe.status}")
     marker = classify_page_error(probe.body, pack)
@@ -374,7 +429,7 @@ def _from_probe(kind, target, url, probe: Probe, pack, *, block_on_fail: bool, s
 
 
 def _env_findings(pack, plan, ticket, urls: dict[str, str]) -> list[Finding]:
-    named, evidence = ticket_target_env(pack, ticket)
+    named, evidence, strong = _ticket_envs(pack, ticket)
     env = getattr(plan, "env", None) or "staging"
     if not named:
         return []
@@ -382,6 +437,8 @@ def _env_findings(pack, plan, ticket, urls: dict[str, str]) -> list[Finding]:
     if not conflict:
         return [Finding("env", env, "ok",
                         f"run env {env} matches the environment the ticket names ({evidence or env})")]
+    # The ticket also names the run's own env, or only mentions others in passing: warn, don't stop.
+    severity = "block" if (env not in named and any(e in strong for e in conflict)) else "warn"
     # Show pack hosts for both sides, never a hard-coded example.
     origins = pack_env_origins(pack)
     def fmt(e):
@@ -389,7 +446,7 @@ def _env_findings(pack, plan, ticket, urls: dict[str, str]) -> list[Finding]:
         return f"{e} ({hosts})"
     text = (f"run is on {fmt(env)} but the ticket names {', '.join(fmt(e) for e in conflict)}"
             + (f" ({evidence})" if evidence else ""))
-    return [Finding("env", env, "block", text)]
+    return [Finding("env", env, severity, text)]
 
 
 def _deploy_findings(pack, urls: dict[str, str], get: Getter, timeout: float) -> list[Finding]:
@@ -417,10 +474,10 @@ def _deploy_findings(pack, urls: dict[str, str], get: Getter, timeout: float) ->
         pattern = item.get("regex") or item.get("marker")
         if pattern:
             if re.search(pattern, result.body or ""):
-                out.append(Finding("deploy", target, "ok", f"deploy marker matched at {url}"))
+                out.append(Finding("deploy", target, "ok", f"deploy marker matched at {show_url(url)}"))
             else:
                 out.append(Finding("deploy", target, "warn",
-                                   f"deploy not confirmed (marker not found at {url})"))
+                                   f"deploy not confirmed (marker not found at {show_url(url)})"))
         else:
             out.append(Finding("deploy", target, "ok", f"deploy probe at {url}: HTTP {result.status}"))
     return out or [Finding("deploy", "deploy", "warn", "deploy not confirmed")]
@@ -499,7 +556,7 @@ def _store(state, record: dict) -> None:
         state.save()
 
 
-# cmd_check still imports requests itself; this helper keeps its rows compatible.
+# cmd_check uses this helper so its rows stay as before.
 def probe_row(name: str, url: str, get: Getter | None = None, **kw) -> tuple[str, str, str]:
     get = get or http_get
     timeout = kw.pop("timeout", TIMEOUT)

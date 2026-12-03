@@ -103,6 +103,74 @@ class HealthUnits(unittest.TestCase):
                              model_urls=[("http://llm.example.test", "")], ticket=ticket)
         self.assertFalse([f for f in H.blocks(found) if f.kind == "env"], found)
 
+    def test_env_word_only_is_a_warning(self):
+        # "live", "local", "production" show up in ticket text all the time; a word alone never stops a run.
+        get = FakeGet()
+        ticket = {"text": "Live shipping rates fail in production for local pickup", "fields": {}}
+        found = H.run_health(settings(), FakePack(), plan("staging"), get=get,
+                             model_urls=[("http://llm.example.test", "")], ticket=ticket)
+        env = [f for f in found if f.kind == "env"]
+        self.assertTrue(env, found)
+        self.assertFalse([f for f in env if f.severity == "block"], env)
+
+    def test_env_named_with_run_env_is_a_warning(self):
+        get = FakeGet()
+        ticket = {"text": "Works on http://web.example.test:8200/ , test on staging", "fields": {}}
+        found = H.run_health(settings(), FakePack(), plan("staging"), get=get,
+                             model_urls=[("http://llm.example.test", "")], ticket=ticket)
+        self.assertFalse([f for f in H.blocks(found) if f.kind == "env"], found)
+
+    def test_env_field_mismatch_blocks(self):
+        get = FakeGet()
+        ticket = {"text": "", "fields": {"Environment": "pre-prod"}}
+        found = H.run_health(settings(), FakePack(), plan("staging"), get=get,
+                             model_urls=[("http://llm.example.test", "")], ticket=ticket)
+        self.assertTrue([f for f in H.blocks(found) if f.kind == "env"], found)
+
+    def test_models_endpoint_missing_is_a_warning(self):
+        # LiteLLM's openai/ route only calls /chat/completions; a gateway without /models is not "down".
+        for code in (404, 405, 501):
+            get = FakeGet({"http://llm.example.test/models": H.Probe(code, "", None)})
+            found = H.run_health(settings(), FakePack(), plan(), get=get,
+                                 model_urls=[("http://llm.example.test", "")], ticket={})
+            self.assertFalse([f for f in H.blocks(found) if f.kind == "model"], (code, found))
+
+    def test_models_401_blocks(self):
+        get = FakeGet({"http://llm.example.test/models": H.Probe(401, "", None)})
+        found = H.run_health(settings(), FakePack(), plan(), get=get,
+                             model_urls=[("http://llm.example.test", "")], ticket={})
+        self.assertTrue([f for f in H.blocks(found) if f.kind == "model"], found)
+
+    def test_vision_only_model_down_is_a_warning(self):
+        env = {"LLM_VISION_BASE_URL": "http://vision.example.test/v1"}
+        get = FakeGet({"http://vision.example.test/v1/models": H.Probe(None, "", "unreachable (ConnectionError)")})
+        with mock.patch("agent_tester.user_settings.get", side_effect=lambda k, d=None: env.get(k, d)):
+            targets = H._model_targets(settings())
+            found = H.run_health(settings(), FakePack(), plan(), get=get, ticket={})
+        self.assertIn(("http://vision.example.test/v1", "none", False), targets)
+        self.assertIn(("http://llm.example.test", "none", True), targets)
+        self.assertFalse([f for f in H.blocks(found) if f.kind == "model"], found)
+        self.assertTrue([f for f in found if f.kind == "model" and f.severity == "warn"], found)
+
+    def test_url_credentials_never_shown(self):
+        get = FakeGet({"http://u:p4ss@llm.example.test/models": H.Probe(None, "", "unreachable (X)")})
+        found = H.run_health(settings(), FakePack(), plan(), get=get,
+                             model_urls=[("http://u:p4ss@llm.example.test", "")], ticket={})
+        self.assertNotIn("p4ss", " ".join(f.text + f.target for f in found))
+
+    def test_hung_probe_has_a_deadline(self):
+        import time as _t
+
+        def slow(url, timeout=10, headers=None):
+            if url.endswith("/models"):
+                _t.sleep(3)
+            return H.Probe(200, "ok", None)
+        t0 = _t.monotonic()
+        found = H.run_health(settings(), FakePack(), plan(), get=slow, timeout=0.2,
+                             model_urls=[("http://llm.example.test", "")], ticket={})
+        self.assertLess(_t.monotonic() - t0, 2.5)
+        self.assertTrue([f for f in H.blocks(found) if f.kind == "model"], found)
+
     def test_ambiguous_shared_host_does_not_block(self):
         # same host, no port in the ticket: more than one pack env matches; do not guess.
         ticket = {"text": "see web.example.test for the build", "fields": {}}

@@ -269,8 +269,8 @@ def save(updates: dict, remove: list | tuple = ()) -> dict:
         f = BY_KEY.get(k)
         if f is None:
             raise SettingsError(f"unknown setting {k!r}")
-        if f.secret and (v is None or str(v).strip() == ""):
-            continue
+        if f.secret and (v is None or str(v).strip() == "" or set(str(v).strip()) <= {"\u2022", "*"}):
+            continue                                   # blank or a mask: keep the stored secret
         clean[k] = _coerce(f, v)
     for k in remove or ():
         if k not in BY_KEY:

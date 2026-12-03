@@ -59,6 +59,7 @@ class Settings:
     # Jira (optional). Secrets JIRA_API_TOKEN / JIRA_PAT_TOKEN are read by name and never logged.
     jira_url: str = ""
     jira_mode: str = "auto"           # auto (*.atlassian.net -> mcp, else rest) | mcp | rest | cloud-rest
+    jira_auth: str = "auto"           # auto (OAuth > API token > PAT) | oauth | token | pat
     jira_email: str = ""
     jira_api_token: str = ""
     jira_pat_token: str = ""
@@ -86,6 +87,7 @@ class Settings:
             min_free_gb=float(e("MIN_FREE_GB", "5")),
             jira_url=e("JIRA_URL", "").strip().rstrip("/"),
             jira_mode=(e("JIRA_MODE", "auto").strip().lower() or "auto"),
+            jira_auth=(e("JIRA_AUTH", "auto").strip().lower() or "auto"),
             jira_email=e("JIRA_EMAIL", "").strip(),
             jira_api_token=e("JIRA_API_TOKEN", ""),
             jira_pat_token=e("JIRA_PAT_TOKEN", ""),

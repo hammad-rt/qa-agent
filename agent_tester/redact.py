@@ -102,6 +102,11 @@ def _env_with_file_secrets() -> dict:
         extra = secret_env()
     except Exception:  # noqa: BLE001 - redaction must never fail because of the settings file
         extra = {}
+    try:
+        from .preflight.jira_oauth import secret_env as oauth_secret_env
+        extra = {**extra, **oauth_secret_env()}
+    except Exception:  # noqa: BLE001 - same: the Jira sign-in file may be missing or unreadable
+        pass
     return {**os.environ, **extra} if extra else os.environ
 
 

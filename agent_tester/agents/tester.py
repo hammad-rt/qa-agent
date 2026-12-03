@@ -96,6 +96,7 @@ def _hard_stop_in(e: BaseException) -> bool:
 
 
 LOOP_WARN, LOOP_STOP = 3, 5          # same call repeated this often without progress: warn, then stop
+WAIT_SLICE = 2.0                      # seconds: a long browser_wait_for runs in slices this long so guidance can end it
 IDLE_READS = 8                       # page reads in a row with nothing done in between: stalled, not working
 EXPLORE_ACTIONS = 15                 # extra actions for one exploration of a screen when a step is stuck
 EXPLORE_TEXT = (
@@ -540,7 +541,7 @@ class TesterSession:
 
         def evidence_name(what: str) -> dict:
             """Absolute path for browser_take_screenshot; basename is recorded only after the PNG exists."""
-            png, txt = s.ev.paths(s.case_id, what)
+            png, txt = s.ev.paths(s.case_id, what, TesterSession._attempt(s))
             if s.last_snapshot:
                 s.ev.save_snapshot(txt, s.last_snapshot, keep_emails=s.keep_emails)
                 s.result.snapshots.append(txt.name)
@@ -596,11 +597,11 @@ class TesterSession:
             s.result.notes, s.result.stuck, s.finished = redact(notes), stuck, True
             return {"ok": True}
 
-        def ask_user(question: str, why: str = "") -> dict:
+        async def ask_user(question: str, why: str = "") -> dict:
             """Ask the person running the test when you are genuinely unsure and the page cannot tell you
             (e.g. which of two similar menus the case means, or whether an unexpected screen is normal).
             Never ask for passwords or codes. At most 3 questions per case; the answer is shown in the report."""
-            from ..auto import is_auto, ask_line
+            from ..auto import is_auto
             hit = s._pending_redo_hit() if hasattr(s, "_pending_redo_hit") else None
             if hit and (s.case_id or "").upper() not in {c.upper() for c in (hit.get("cases") or [])}:
                 return s._end_paused_for_redo(hit)
@@ -614,10 +615,15 @@ class TesterSession:
                 ans = ""
             else:
                 try:
-                    ans = ask_line(f"\n[{s.case_id}] The tester asks: {q}" + (f"\n  (why: {redact(why)})" if why else "")
-                                   + "\n  Your answer (Enter = let it decide): ").strip()
+                    ans = await TesterSession.wait_for_user(
+                        s, f"\n[{s.case_id}] The tester asks: {q}" + (f"\n  (why: {redact(why)})" if why else "")
+                        + "\n  Your answer (Enter = let it decide): ")
                 except EOFError:
                     ans = ""
+                if isinstance(ans, dict):         # a guidance note ended the wait: the question was not answered
+                    s.asked -= 1
+                    return ans
+                ans = ans.strip()
             s.state.log_action(case_id=s.case_id, app=s.app, tool="ask_user", args={"question": q, "answer": ans},
                                plan_step=getattr(s, "current_step", None), inferred=False, deviation=None)
             return {"answer": ans} if ans else {"answer": "", "note": "no answer; decide from the page and say so in notes"}
@@ -756,7 +762,8 @@ class TesterSession:
             shots.mkdir(parents=True, exist_ok=True)
             browser = McpBrowser(adk_caller(s.toolset, tool_context), evidence_dir=shots)
             ctx = HelperContext(pack=s.pack, env=s.env, app=s.app, case_id=s.case_id, state=s.state,
-                                policy=s.policy, shot_prefix=str(shots) + "/")
+                                policy=s.policy, shot_prefix=str(shots) + "/",
+                                ask=lambda prompt, secret=False: TesterSession.wait_for_user(s, prompt, secret))
             out = await _run(info, browser, ctx, params)
             for k, v in (out.get("values") or {}).items():
                 s.result.values[f"{name}.{k}"] = v
@@ -1069,7 +1076,7 @@ class TesterSession:
         from ..helpers import adk_caller
         call = adk_caller(self.toolset, tool_context)
         try:
-            png, txt = self.ev.paths(self.case_id, what)
+            png, txt = self.ev.paths(self.case_id, what, TesterSession._attempt(self))
             self.ev.shots.mkdir(parents=True, exist_ok=True)
             for attempt in range(2):
                 try:
@@ -1102,7 +1109,7 @@ class TesterSession:
         if p is not None and p.is_absolute() and p.parent.resolve() == self.ev.shots.resolve():
             return
         what = p.stem if p is not None and p.stem else (self.brief.get("title") or "evidence")
-        png, txt = self.ev.paths(self.case_id, what)
+        png, txt = self.ev.paths(self.case_id, what, TesterSession._attempt(self))
         if self.last_snapshot:
             self.ev.save_snapshot(txt, self.last_snapshot, keep_emails=self.keep_emails)
             if txt.name not in self.result.snapshots:
@@ -1362,6 +1369,59 @@ class TesterSession:
             save()
         return {"error": f"{note}. The redo runs next. Call finish(notes, stuck=True) now."}
 
+    def _attempt(self) -> int:
+        """Which attempt of this case is running (1 = first). The case queue records it in
+        state.data["case_attempts"]; evidence files carry it from attempt 2 on, so a redo never overwrites."""
+        data = getattr(getattr(self, "state", None), "data", None)
+        try:
+            return max(1, int(((data or {}).get("case_attempts") or {}).get(getattr(self, "case_id", ""), 1)))
+        except (TypeError, ValueError, AttributeError):
+            return 1
+
+    def _guidance_now(self) -> str | None:
+        """Poll for a new guidance note while a blocking wait is going on. A note found here is delivered like the
+        ones at tool calls: it is logged and kept in view for every later model call."""
+        note = TesterSession._new_guidance(self)
+        if note:
+            self._guidance_notes = getattr(self, "_guidance_notes", []) + [note]
+            self.state.log_action(case_id=self.case_id, app=self.app, tool="guidance", args={},
+                                  plan_step=self.current_step, outcome="user guidance delivered (during a wait)")
+            self.state.checkpoint(f"{self.case_id} ({self.app}): guidance from the user delivered to the agent")
+        return note
+
+    async def wait_for_user(self, prompt: str, secret: bool = False):
+        """Ask the person (console or web card) without blocking the event loop, so MCP, heartbeats and the
+        guidance poll keep running. The case clock stops while waiting: the deadline moves by the wait.
+        Returns the answer, or {"status": "interrupted_by_guidance", "guidance": note} if a note came first."""
+        from ..auto import ask_line_async
+        t0 = time.time()
+        self.state.checkpoint(f"{self.case_id} ({self.app}): waiting for the user's answer")
+        try:
+            return await ask_line_async(prompt, secret, guidance=lambda: TesterSession._guidance_now(self))
+        finally:
+            self.deadline += time.time() - t0
+            self.paused_seconds = getattr(self, "paused_seconds", 0.0) + (time.time() - t0)
+
+    async def before_tool_async(self, tool, args, tool_context):
+        """Registered with ADK instead of before_tool: same checks, then a long fixed browser_wait_for is done in
+        ~2 s slices so a guidance note can end it (the sync before_tool cannot await)."""
+        res = self.before_tool(tool, args, tool_context)
+        if res is not None or tool.name != "browser_wait_for":
+            return res
+        secs = args.get("time")
+        if not isinstance(secs, (int, float)) or secs <= WAIT_SLICE or args.get("text") or args.get("textGone"):
+            return None
+        from ..helpers import adk_caller
+        from ..prompt_channel import sliced_wait
+        call = adk_caller(self.toolset, tool_context) if self.toolset is not None else None
+        if call is None:
+            return None
+        out = await sliced_wait(secs, lambda step: call("browser_wait_for", {"time": step}),
+                                guidance=lambda: TesterSession._guidance_now(self), slice_s=WAIT_SLICE)
+        self.state.log_action(case_id=self.case_id, app=self.app, tool="browser_wait_for", args=_safe_args(args),
+                              plan_step=self.current_step, outcome=out["status"])
+        return out
+
     def _new_guidance(self) -> str | None:
         """Notes the user typed in the web UI while the run goes (run_dir/guidance.jsonl). Each session sees
         every note once, at its next tool call. Guidance is advice only: approvals and safety rules still apply.
@@ -1481,6 +1541,24 @@ def _is_context_error(e: BaseException) -> bool:
     return "ContextWindow" in t or "maximum context length" in t
 
 
+async def _ask_input(input_fn, prompt: str) -> str:
+    """input_fn(prompt) on a worker thread so the loop (and the browser session) keeps running while a person
+    answers. A cancellable reader (auto.ask_line) is told to stop when this task is cancelled."""
+    import inspect
+    import threading
+    cancel = threading.Event()
+    try:
+        takes_cancel = "cancel" in inspect.signature(input_fn).parameters
+    except (TypeError, ValueError):
+        takes_cancel = False
+    try:
+        return await asyncio.to_thread(input_fn, prompt, cancel=cancel) if takes_cancel \
+            else await asyncio.to_thread(input_fn, prompt)
+    except asyncio.CancelledError:
+        cancel.set()
+        raise
+
+
 def manual_login(run_dir: Path, app: str, url: str, username: str | None, input_fn=input, out=print) -> bool:
     """Open a visible browser so a person can log in (and solve a CAPTCHA) once. Saves storage state to
     runs/<run>/storage/<app>.json, closes Chrome cleanly, then testers reload that file. Returns True when done."""
@@ -1518,7 +1596,7 @@ def manual_login(run_dir: Path, app: str, url: str, username: str | None, input_
                 out("  After Enter, the session is saved and this window closes cleanly; the tester reopens with it.")
                 ok = False
                 for attempt in range(3):
-                    ans = input_fn("  Press Enter when logged in, or type s to skip: ").strip().lower()
+                    ans = (await _ask_input(input_fn, "  Press Enter when logged in, or type s to skip: ")).strip().lower()
                     if ans in ("s", "skip", "n", "no"):
                         break
                     snap = await sess.call_tool("browser_snapshot", {})
@@ -1674,7 +1752,7 @@ def make_tester(settings: Settings, pack, env: str, policy: Policy, run_dir: Pat
                     instr += disco_notes + "\n"
             agent = LlmAgent(name=f"tester_{app}", model=model(settings, max_tokens=TESTER_MAX_TOKENS),
                              instruction=lambda _c: instr, tools=[toolset, *sess.tools()],
-                             before_tool_callback=sess.before_tool, after_tool_callback=sess.after_tool,
+                             before_tool_callback=sess.before_tool_async, after_tool_callback=sess.after_tool,
                              before_model_callback=sess.before_model, after_model_callback=raw_calls.after_model)
             prompt = "Your steps:\n" + json.dumps(brief, indent=1, default=str)
 

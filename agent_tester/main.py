@@ -114,9 +114,11 @@ def cmd_check(settings: Settings) -> int:
     return 0
 
 
-def make_manual_login(pack, plan, state, input_fn=input, opener=None):
+def make_manual_login(pack, plan, state, input_fn=None, opener=None):
     """Returns login(app, reason) -> bool: a visible browser for a person to log in once (CAPTCHA)."""
     from .agents.tester import manual_login, run_urls
+    from .auto import ask_line
+    input_fn = input_fn or ask_line       # console or web card, cancellable, off the event loop
 
     def login(app: str, reason: str) -> bool:
         url = run_urls(pack, plan.env, state).get(app)

@@ -209,10 +209,16 @@ class Job:
     def _feed(self, text: str):
         """Marker lines become a readable question (no newline, the answer is echoed after it) and set pending.
         Other text goes straight to the console; a partial line is held only while it could be a marker."""
-        from ..auto import ASK_MARK
+        from ..auto import ASK_END, ASK_MARK
         with self.lock:
             self._buf += text
             while self._buf:
+                if self._buf.startswith(ASK_END):          # the run withdrew its question (guidance ended the wait)
+                    self._buf = self._buf[len(ASK_END):]
+                    self.pending = None
+                    continue
+                if ASK_END.startswith(self._buf):          # may be the start of that marker: wait for the rest
+                    break
                 if self._buf.startswith(ASK_MARK):
                     if "\n" not in self._buf:
                         break
@@ -333,7 +339,15 @@ def run_detail(d: Path) -> dict:
             "values": st.get("values"), "checkpoints": st.get("checkpoints"), "ledger": st.get("ledger"),
             "compactions": st.get("compactions") or [], "case_ledgers": st.get("case_ledgers") or {},
             "action_log": (st.get("action_log") or [])[-400:], "shots": shots, "progress": progress,
-            "reports": sorted(reports), "model": st.get("model"), "mode": st.get("mode")}
+            "reports": sorted(reports), "model": st.get("model"), "mode": st.get("mode"),
+            "prompt": cli_prompt(d)}
+
+
+def cli_prompt(d: Path) -> dict | None:
+    """The question a terminal run is waiting on (runs/<run>/prompt.json), only while that run is alive.
+    Runs started from this page use the Job pipe instead and never write the file."""
+    from .. import prompt_channel
+    return prompt_channel.pending(d) if _cli_on(d) else None
 
 
 def trace_lines(d: Path, since: int) -> dict:
@@ -462,6 +476,14 @@ class Handler(BaseHTTPRequestHandler):
                 d = self._run(parts[2])
                 if not d:
                     return self._send(404, {"error": "no such run"})
+                if parts[3] == "answer":           # answer to a terminal run's question (card); first answer wins
+                    why = self._local_json()
+                    if why:
+                        return self._send(403, {"error": why})
+                    from .. import prompt_channel
+                    if not _cli_on(d) or not prompt_channel.submit_answer(d, str(b.get("id", "")), str(b.get("text", ""))):
+                        return self._send(409, {"error": "that question is no longer waiting (answered elsewhere or withdrawn)"})
+                    return self._send(200, {"ok": True})
                 if parts[3] == "guide":            # note for the agent; live → next model call; idle → next resume/rerun
                     r = save_guide(d, b.get("text", ""))
                     return self._send(r.pop("status", 200) if "error" in r else 200, r)

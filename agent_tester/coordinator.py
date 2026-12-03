@@ -273,10 +273,13 @@ def run_plan(plan: TestPlan, state: RunState, *args, **kwargs) -> dict[str, Case
     except OSError:
         pass
     from .logsetup import RunErrors
+    from . import prompt_channel
+    prompt_channel.set_run_dir(state.dir)       # prompts of this run also reach the web UI as cards
     try:
         with RunErrors(state.dir):
             return _run_plan(plan, state, *args, **kwargs)
     finally:
+        prompt_channel.set_run_dir(None)
         try:
             if pidf.read_text().strip() == str(os.getpid()):
                 pidf.unlink()

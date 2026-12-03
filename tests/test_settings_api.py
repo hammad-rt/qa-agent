@@ -192,13 +192,58 @@ class TestConnection(Base):
         self.assertIn("refused access", r["message"])
         self.assertNotIn(SECRETS["jira.api_token"], r["message"])
 
+    def test_unexpected_errors_show_only_their_type(self):
+        self.put({"llm.base_url": "http://llm.example.test/v1"})
+        with mock.patch("requests.get", side_effect=RuntimeError("leaked tok-abcdefghijklmnop")):
+            r = json.loads(self.call("POST", "/api/settings/test/model", {})[1])
+        self.assertEqual(r["message"], "connection test failed (RuntimeError)")
+
+    def test_model_server_refusing_the_key_is_clear(self):
+        self.put({"llm.base_url": "http://llm.example.test/v1", "llm.api_key": SECRETS["llm.api_key"]})
+        with mock.patch("requests.get", return_value=mock.Mock(status_code=401)):
+            r = json.loads(self.call("POST", "/api/settings/test/model", {})[1])
+        self.assertEqual((r["ok"], r["message"]), (False, "the model server refused the API key"))
+
     def test_unreachable_model_reports_only_the_error_type(self):
         import requests
         with mock.patch("requests.get", side_effect=requests.ConnectionError("http://x?key=SECRETVALUE")):
             r = json.loads(self.call("POST", "/api/settings/test/model", {})[1])
         self.assertFalse(r["ok"])
         self.assertNotIn("SECRETVALUE", r["message"])
+        self.assertIn("couldn't reach the server (ConnectionError)", r["message"])
         self.assertEqual(json.loads(self.call("POST", "/api/settings/test/nope", {})[1])["ok"], False)
+
+
+class PageMarkup(unittest.TestCase):
+    """The page: a global view (not a run tab), reached from the sidebar, built on the endpoints above."""
+
+    def setUp(self):
+        self.html = (Path(S.__file__).with_name("index.html")).read_text()
+
+    def test_settings_is_global_not_a_run_tab(self):
+        import re
+        tabs = re.search(r'<div class="tabs".*?</div></div>', self.html, re.S).group(0)
+        self.assertNotIn("Settings", tabs)
+        self.assertIn('id="setBtn"', self.html)                       # sidebar entry
+        self.assertIn("Settings &mdash; applies to all runs", self.html)
+        self.assertIn('id="setMain"', self.html)
+        for name in ("Model (LLM)", "Redmine", "Jira", "Runs", "Per-job models", "Memory", "Report & email", "CAPTCHA"):
+            self.assertIn(f"title:'{name}'", self.html)
+        for path in ("/api/settings", "/api/settings/test/"):
+            self.assertIn(path, self.html)
+
+    def test_inline_scripts_parse(self):
+        import re
+        import shutil
+        import subprocess
+        node = shutil.which("node")
+        if not node:
+            self.skipTest("node not installed")
+        for i, b in enumerate(re.findall(r"<script>(.*?)</script>", self.html, re.S)):
+            f = Path(tempfile.mkdtemp()) / f"b{i}.js"
+            f.write_text(b)
+            r = subprocess.run([node, "--check", str(f)], capture_output=True, text=True)
+            self.assertEqual(r.returncode, 0, r.stderr[:300])
 
 
 class SendButtonGating(Base):

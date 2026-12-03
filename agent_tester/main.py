@@ -877,7 +877,7 @@ def cmd_bugs(settings: Settings, run_dir: Path, post: bool, pack_slug: str | Non
 
 
 JIRA_SEND_OFF = ("Sending results to Jira is turned off. Turn on \"Allow sending results\" for Jira in the "
-                 "Integrations tab (JIRA_ALLOW_POST=1) if you want to add a results comment to the issue.")
+                 "Settings page (JIRA_ALLOW_POST=1) if you want to add a results comment to the issue.")
 
 
 def cmd_send_jira(settings: Settings, run_dir: Path, post: bool, pack_slug: str | None, jira=None,

@@ -59,7 +59,7 @@ def oauth_path() -> Path | None:
 
 @contextlib.contextmanager
 def _locked(path: Path):
-    path.parent.mkdir(parents=True, exist_ok=True)
+    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     try:
         os.chmod(path.parent, 0o700)
     except OSError:
@@ -95,6 +95,8 @@ def _write(path: Path, data: dict) -> None:
         with os.fdopen(fd, "w") as f:
             json.dump(data, f, indent=2, sort_keys=True)
             f.write("\n")
+            f.flush()
+            os.fsync(f.fileno())                       # a rotated refresh token must survive a crash
         os.replace(tmp, path)
     except BaseException:
         with contextlib.suppress(OSError):
@@ -130,6 +132,8 @@ class FileTokenStorage:
         t = _read(oauth_path()).get("tokens")
         if not (isinstance(t, dict) and t.get("access_token")):
             return None
+        if t.get("mcp_url") != self.mcp_url:                                        # a token only goes to the
+            return None                                                             # server it was issued for
         left, stale = None, self.stale
         if t.get("expires_at"):
             left = int(float(t["expires_at"]) - time.time()) - 60                   # refresh a minute early
@@ -143,6 +147,7 @@ class FileTokenStorage:
         if d.get("expires_in"):
             d["expires_at"] = time.time() + float(d["expires_in"])
         d.pop("expires_in", None)
+        d["mcp_url"] = self.mcp_url                                                 # bound to this MCP server
         # a refresh response may omit the refresh token or scope: keep the ones we had
         def mut(data):
             old = data.get("tokens") or {}
@@ -286,6 +291,10 @@ def runtime_factory(mcp_url: str = MCP_URL, timeout: float = 30.0):
 
     async def open_session():
         from .jira import _jira_error_in
+        data = _read(oauth_path())
+        if (data.get("tokens") or {}).get("mcp_url") != mcp_url or not isinstance(data.get("client_info"), dict):
+            raise JiraError("Jira is connected for a different Rovo MCP server URL (or not at all). Open Settings > "
+                            "Jira and click Connect Jira again.")              # never register a client from a run
         try:
             return await attempt(False)()
         except BaseException as e:                     # noqa: BLE001 - one retry, after a forced refresh
@@ -389,7 +398,11 @@ class OAuthFlow:
         storage = FileTokenStorage(redirect_uri, mcp_url, fresh=True)
 
         async def redirect_handler(url: str):
-            qs = parse_qs(urlparse(url).query)
+            u = urlparse(url)
+            if not (u.scheme == "https" or (u.scheme == "http" and (u.hostname or "") in ("127.0.0.1", "localhost"))):
+                raise OAuthUnavailable("the sign-in server gave an authorization address that isn't https, so it "
+                                       "was not opened")
+            qs = parse_qs(u.query)
             self.state = (qs.get("state") or [None])[0]
             self._auth_url = url
             self._url_ready.set()
@@ -431,9 +444,11 @@ class OAuthFlow:
             if self.phase != "pending" or time.time() > self.deadline or self.state is None:
                 return False, "No Jira sign-in is waiting. Start it again from Settings > Jira."
             err = params.get("error")
-            if not err and not (params.get("state") and secrets.compare_digest(str(params["state"]), str(self.state))):
+            # the state is checked for an error reply too: otherwise any page could cancel a waiting sign-in
+            if not (params.get("state") and secrets.compare_digest(str(params["state"]), str(self.state))):
                 return False, "This sign-in link doesn't match the one you started, so it was refused."
             loop, fut = self._loop, self._fut
+            self.state = None                                        # one-shot: a replayed link is refused
         if err:
             msg = ("Atlassian refused the sign-in" + (" (you declined it)." if err == "access_denied" else ".") +
                    " " + ADMIN_HINT)

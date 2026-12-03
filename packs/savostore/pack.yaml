@@ -42,6 +42,18 @@ apps:
 # Apps whose login shows a CAPTCHA: a person logs in once in a visible browser before the cases run.
 manual_login_apps: [portal]
 
+# Start health check (core is app-agnostic; hosts come from apps.*.envs above, never hard-coded in core).
+# target_env_hint.fields: ticket custom-field names that may name the environment.
+# error_markers: extra page-text markers (core already has ldap / bad gateway / service unavailable / database error).
+# deploy_probe: optional {app, path, regex} or {url, regex}. Omit to report "deploy not confirmed".
+target_env_hint:
+  fields: ["Environment", "Target environment", "QA environment"]
+error_markers: []
+# deploy_probe:
+#   app: portal
+#   path: /
+#   regex: "[?]v=([A-Za-z0-9_-]+)"
+
 # Known sites: pack URLs on these hosts don't need confirming at the plan gate. The browser itself is limited
 # to the sites of each run's URLs, and asks before using any other site (e.g. a payment page).
 allowlist:

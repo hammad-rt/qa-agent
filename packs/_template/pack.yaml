@@ -40,3 +40,12 @@ risky_patterns:
 
 memory_areas: [ui]
 helpers: {}
+
+# Start health check (optional). Hosts come from apps.*.envs; core never hard-codes them.
+# target_env_hint:
+#   fields: ["Environment"]
+# error_markers: []          # added to the built-in ldap / bad gateway / service unavailable / database error list
+# deploy_probe:              # omit to report "deploy not confirmed"
+#   app: web
+#   path: /
+#   regex: "[?]v=([A-Za-z0-9_-]+)"

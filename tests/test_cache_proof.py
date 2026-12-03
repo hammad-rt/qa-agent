@@ -190,5 +190,44 @@ class VerdictLiteralWiring(unittest.TestCase):
         self.assertNotIn("NOT VERIFIED (cache)", prompts.JUDGE)
 
 
+class FetchGuards(unittest.TestCase):
+    def test_test_runner_detected_without_argv_words(self):
+        import os
+        from unittest import mock
+        from agent_tester import cache_proof as C
+        with mock.patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("QA_CACHE_PROBE", None)
+            self.assertFalse(C._auto_fetch_ok())          # run under python -m unittest
+            os.environ["QA_CACHE_PROBE"] = "1"
+            self.assertTrue(C._auto_fetch_ok())
+            os.environ["QA_CACHE_PROBE"] = "0"
+            self.assertFalse(C._auto_fetch_ok())
+        import sys
+        import types
+        fake_main = types.ModuleType("__main__")
+        fake_main.__spec__ = None                          # a real CLI run, even with odd argv words
+        with mock.patch.dict(sys.modules, {"__main__": fake_main}), \
+                mock.patch.object(sys, "argv", ["agent_tester", "discover", "unittest"]), \
+                mock.patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("QA_CACHE_PROBE", None)
+            os.environ.pop("PYTEST_CURRENT_TEST", None)
+            self.assertTrue(C._auto_fetch_ok())
+
+    def test_probe_uses_run_host_only(self):
+        from agent_tester import cache_proof as C
+        seen = []
+
+        class P:
+            root = None
+            config = {"cache_probe": {"pages": [
+                {"app": "crm", "path": "/index.php?module=Home"},
+                {"app": "crm", "path": "https://elsewhere.example/x"},
+                {"app": "portal", "path": "/home"},
+                "https://elsewhere.example/y",
+            ]}}
+        C._fetch_probe_pages(P(), fetch=lambda u: seen.append(u) or "", base_urls={"crm": "https://crm.test/sub/"})
+        self.assertEqual(seen, ["https://crm.test/sub/index.php?module=Home"])
+
+
 if __name__ == "__main__":
     unittest.main()

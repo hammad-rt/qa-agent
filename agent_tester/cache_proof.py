@@ -48,15 +48,26 @@ _CHUNK = re.compile(
 
 
 def _auto_fetch_ok() -> bool:
-    """Do not hit the network under unittest discover unless QA_CACHE_PROBE=1."""
-    if os.environ.get("QA_CACHE_PROBE") == "0":
+    """Probe pages over the network unless QA_CACHE_PROBE=0 or a test runner is the entry point.
+
+    The runner check looks at the __main__ module (`python -m unittest ...` / pytest), not at
+    argv words or whether `unittest` happens to be imported, so a real run is never silently
+    skipped and a test run never reaches the network. QA_CACHE_PROBE=1 forces a fetch.
+    """
+    flag = os.environ.get("QA_CACHE_PROBE")
+    if flag == "0":
         return False
-    if os.environ.get("QA_CACHE_PROBE") == "1":
+    if flag == "1":
         return True
-    argv = " ".join(sys.argv)
-    if "unittest" in sys.modules and ("discover" in sys.argv or "unittest" in argv):
-        return False
-    return True
+    return not _under_test_runner()
+
+
+def _under_test_runner() -> bool:
+    if os.environ.get("PYTEST_CURRENT_TEST"):
+        return True
+    main = sys.modules.get("__main__")
+    spec_name = getattr(getattr(main, "__spec__", None), "name", None) or ""
+    return spec_name.split(".")[0] in ("unittest", "pytest")
 
 
 def extract_asset_markers(html: str) -> set[str]:
@@ -225,13 +236,15 @@ def _fetch_probe_pages(pack, *, fetch: Callable[[str], str] | None, base_urls: d
     get = fetch or _default_fetch
     out: list[str] = []
     for page in pages:
-        if isinstance(page, str):
-            url = page
-        elif isinstance(page, dict):
+        if isinstance(page, dict):
+            # Paths only: the host always comes from the run's app URL, so the sidecar
+            # carries no environment identity (no hosts, no absolute URLs).
             app = page.get("app") or ""
-            path = page.get("path") or page.get("url") or ""
-            base = base_urls.get(app) or page.get("base") or ""
-            url = path if str(path).startswith("http") else urljoin(str(base).rstrip("/") + "/", str(path).lstrip("/"))
+            path = str(page.get("path") or "")
+            base = str(base_urls.get(app) or "")
+            if not base.startswith(("http://", "https://")) or "://" in path:
+                continue
+            url = urljoin(base.rstrip("/") + "/", path.lstrip("/"))
         else:
             continue
         if not url:
@@ -247,6 +260,6 @@ def _fetch_probe_pages(pack, *, fetch: Callable[[str], str] | None, base_urls: d
 
 def _default_fetch(url: str) -> str:
     import requests
-    r = requests.get(url, timeout=8)
+    r = requests.get(url, timeout=(5, 8))  # (connect, read) seconds; sync, runs outside the event loop
     r.raise_for_status()
     return r.text

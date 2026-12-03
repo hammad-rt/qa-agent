@@ -12,7 +12,7 @@ from .llm import model, run_json
 
 
 def enforce_rules(r: CaseResult, brief: dict, actions: list[dict], step_results: list,
-                  unrestored: list[dict] | None = None, state=None) -> CaseResult:
+                  unrestored: list[dict] | None = None, state=None, pack=None) -> CaseResult:
     """Fixed checks on top of the judge's call."""
     shots = [s for sr in step_results for s in sr.screenshots]
     r.evidence = r.evidence or shots
@@ -30,7 +30,7 @@ def enforce_rules(r: CaseResult, brief: dict, actions: list[dict], step_results:
         r.note = ((r.note or "") + f" Setting not restored and verified: {names}.").strip()
     if state is not None:
         from ..cache_proof import apply_verdict
-        r = apply_verdict(r, brief, state)
+        r = apply_verdict(r, brief, state, pack=pack)
     return r
 
 
@@ -124,6 +124,6 @@ def make_judge(settings: Settings, pack, memory=None):
 
         r = asyncio.run(run_json(agent, json.dumps(payload, indent=1, default=str), settings, validate=to_result,
                                  label=f"judge_{brief['case_id']}", raw_dir=state.dir, trace_path=state.dir / "trace.jsonl"))
-        return enforce_rules(r, brief, actions, step_results, unrestored, state=state)
+        return enforce_rules(r, brief, actions, step_results, unrestored, state=state, pack=pack)
 
     return judge

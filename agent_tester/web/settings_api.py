@@ -8,6 +8,10 @@ MASK = "\u2022\u2022\u2022\u2022\u2022\u2022\u2022\u2022"
 SECTIONS = ("model", "redmine", "jira")
 
 
+class ConnectionTestError(Exception):
+    """A failure whose message is ours to show (never built from a server reply or a secret)."""
+
+
 def get_settings() -> dict:
     """Every setting with its effective value and source (saved / env / default). Secrets: set + masked only."""
     view = U.public_view()
@@ -18,6 +22,7 @@ def get_settings() -> dict:
                 f.pop("value", None)
                 f["masked"] = MASK if f.get("set") else ""
     view["status"] = {s: _status(view, s) for s in SECTIONS}
+    view["jira_allow_post"] = bool(_fields(view)["jira.allow_post"]["value"])      # for the run page
     view["applies"] = "Saved settings apply to the next run you start; a run already going keeps what it started with."
     return view
 
@@ -79,9 +84,15 @@ def test_connection(section: str) -> dict:
             return {"ok": False, "message": "unknown section"}
         return {"ok": True, "message": redact.scrub_secrets(msg)}
     except Exception as e:  # noqa: BLE001 - JiraError/RedmineError text is ours; others give only the type
+        import requests
         from ..preflight.jira import JiraError
         from ..preflight.redmine import RedmineError
-        text = str(e) if isinstance(e, (JiraError, RedmineError)) else f"connection test failed ({type(e).__name__})"
+        if isinstance(e, (JiraError, RedmineError, ConnectionTestError)):
+            text = str(e)
+        elif isinstance(e, requests.RequestException):
+            text = f"couldn't reach the server ({type(e).__name__}). Check the URL and your network or VPN."
+        else:
+            text = f"connection test failed ({type(e).__name__})"
         return {"ok": False, "message": redact.scrub_secrets(text)}
 
 
@@ -91,9 +102,9 @@ def _test_model(st) -> str:
     r = requests.get(st.llm_base_url.rstrip("/") + "/models", timeout=10,
                      headers={"Authorization": f"Bearer {key}"} if key and key != redact.LLM_NO_KEY_DUMMY else {})
     if r.status_code in (401, 403):
-        raise RuntimeError("the model server refused the API key")
+        raise ConnectionTestError("the model server refused the API key")
     if r.status_code >= 400:
-        raise RuntimeError(f"the model server answered {r.status_code}")
+        raise ConnectionTestError(f"the model server answered {r.status_code}")
     ids = [m.get("id") for m in (r.json().get("data") or [])]
     if st.llm_model in ids:
         return f"Reached the server: {st.llm_model} is served"

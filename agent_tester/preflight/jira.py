@@ -335,7 +335,7 @@ class JiraMcp(_JiraBase):
             raise
         except Exception as e:                    # noqa: BLE001 - network/auth failures become one clear message
             raise JiraError(f"couldn't connect to the Atlassian Rovo MCP server ({type(e).__name__}). Check "
-                            "JIRA_EMAIL/JIRA_API_TOKEN and that an org admin enabled API-token auth for Rovo MCP.")
+                            "the Jira email and API token and that an org admin enabled API-token auth for Rovo MCP.")
         try:
             if self.tools is None:
                 listed = await session.list_tools()
@@ -390,7 +390,7 @@ def make_jira(settings, *, session=None, mcp_session_factory=None) -> _JiraBase:
     """Jira client from settings. auto: *.atlassian.net -> Rovo MCP, anything else -> REST v2 with a PAT."""
     url = getattr(settings, "jira_url", "")
     if not url:
-        raise JiraError("JIRA_URL is not set (Integrations tab)")
+        raise JiraError("JIRA_URL is not set (Settings page)")
     mode = resolve_mode(url, getattr(settings, "jira_mode", "auto"))
     if mode == "mcp":
         return JiraMcp(url, settings.jira_email, settings.jira_api_token, mcp_url=settings.jira_mcp_url,

@@ -134,7 +134,23 @@ class CacheProofE2E(unittest.TestCase):
                                 state=st)
             self.assertEqual(out.verdict, "NOT VERIFIED (cache)")
             self.assertIn("did not change", out.note)
-            self.assertIn("cache", out.note.lower())
+            self.assertIn("Judge verdict was FAIL", out.note)
+            self.assertIn("the new field is missing", out.note)
+
+    def test_unchanged_token_never_overrides_pass(self):
+        with tempfile.TemporaryDirectory() as d:
+            st = self._state(d)
+            ok = CaseResult(case_id="TC8", verdict="PASS", expected=JS_BRIEF["expected"])
+            out = apply_verdict(ok, JS_BRIEF, st)
+            self.assertEqual(out.verdict, "PASS")
+            self.assertIn("did not change", out.note)
+
+    def test_other_verdicts_untouched(self):
+        with tempfile.TemporaryDirectory() as d:
+            st = self._state(d)
+            for v in ("BLOCKED", "NOT VERIFIED", "SKIPPED", "AGENT INCOMPLETE"):
+                r = apply_verdict(CaseResult(case_id="TC8", verdict=v), JS_BRIEF, st)
+                self.assertEqual(r.verdict, v)
 
     def test_changed_token_keeps_fail(self):
         with tempfile.TemporaryDirectory() as d:

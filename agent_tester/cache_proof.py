@@ -154,20 +154,27 @@ def markers_unchanged(state) -> bool | None:
 
 
 def apply_verdict(result, brief: dict, state) -> object:
-    """If a JS/CSS/template case ran with an unchanged asset token, replace FAIL
-    (and PASS/PARTIAL) with NOT VERIFIED (cache)."""
+    """If a JS/CSS/template case FAILED (or was PARTIAL) with an unchanged asset token,
+    replace the verdict with NOT VERIFIED (cache) and keep the judge's call in the note.
+
+    PASS is never overridden: the new behaviour was seen working, so stale assets
+    cannot explain it. It only gets a note.
+    """
     if not is_cache_sensitive_case(brief):
         return result
     if markers_unchanged(state) is not True:
         return result
-    if result.verdict in ("SKIPPED", "BLOCKED", "AGENT INCOMPLETE") or (
-            isinstance(result.verdict, str) and result.verdict.startswith("NOT VERIFIED")):
+    if result.verdict not in ("FAIL", "PARTIAL", "PASS"):
         return result
-    before = (state.data.get("cache_proof") or {}).get("before") or []
-    after = (state.data.get("cache_proof") or {}).get("after") or []
-    why = ("asset version marker did not change after a cache reset "
-           f"(before={before or '[]'}, after={after or '[]'}); "
-           "JS/CSS/template behaviour is not verified (cache)")
+    if result.verdict == "PASS":
+        result.note = ((result.note or "") + " Asset version marker did not change after the cache "
+                       "reset; the pass was seen on the assets the browser had.").strip()
+        return result
+    judged = result.verdict
+    actual = (result.actual or "").strip()
+    why = (f"Judge verdict was {judged}" + (f" ({actual[:200]})" if actual else "") +
+           ", but the asset version marker did not change after the cache reset, so the browser "
+           "may have run old JS/CSS/templates. Clear the cache or confirm the deploy, then rerun.")
     result.verdict = "NOT VERIFIED (cache)"
     result.note = ((result.note or "") + " " + why).strip()
     return result

@@ -39,7 +39,8 @@ def _actions(state, case_id: str) -> list[dict]:
     return []
 
 
-def build(state, case_id: str, brief: dict | None = None, result=None, page_url: str = "") -> dict:
+def build(state, case_id: str, brief: dict | None = None, result=None, page_url: str = "",
+          recallable: list | None = None) -> dict:
     """Plain-data ledger for one case (all turns of it, so a continuation turn sees earlier turns too)."""
     acts = _actions(state, case_id)
     steps: dict[int, dict] = {}
@@ -72,7 +73,8 @@ def build(state, case_id: str, brief: dict | None = None, result=None, page_url:
     evidence = list(getattr(result, "screenshots", None) or []) + list(getattr(result, "snapshots", None) or [])
     return {"case_id": case_id, "page_url": page_url or "", "steps_done": [steps[n] for n in done],
             "steps_remaining": [n for n in total if n not in steps], "values": values, "behaviours": notes,
-            "questions": questions, "approvals": approvals, "problems": problems, "evidence": evidence}
+            "questions": questions, "approvals": approvals, "problems": problems, "evidence": evidence,
+            "recallable": list(recallable or [])}
 
 
 def render(led: dict, keep_emails: tuple = ()) -> str:
@@ -105,6 +107,12 @@ def render(led: dict, keep_emails: tuple = ()) -> str:
         lines += [f"- {p['tool']} (step {p['step']}): {p['outcome']}" for p in led["problems"]]
     if led["evidence"]:
         lines.append("evidence saved: " + ", ".join(led["evidence"]))
+    rec = led.get("recallable") or []
+    if rec:
+        lines.append("shortened earlier in this case (full original: recall_history(\"<id>\")):")
+        lines += [f"- {r['id']} {r['name']} ({r['chars']} characters)" for r in rec[-20:]]
+        if len(rec) > 20:
+            lines.append(f"- {len(rec) - 20} older ones: recall_history(query=\"<words>\") finds them")
     from ..redact import redact, scrub_secrets
     return scrub_secrets(redact("\n".join(lines), keep_emails=keep_emails))
 

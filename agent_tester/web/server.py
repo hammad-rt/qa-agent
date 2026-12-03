@@ -333,7 +333,8 @@ def run_detail(d: Path) -> dict:
             "values": st.get("values"), "checkpoints": st.get("checkpoints"), "ledger": st.get("ledger"),
             "compactions": st.get("compactions") or [], "case_ledgers": st.get("case_ledgers") or {},
             "action_log": (st.get("action_log") or [])[-400:], "shots": shots, "progress": progress,
-            "reports": sorted(reports), "model": st.get("model"), "mode": st.get("mode")}
+            "reports": sorted(reports), "model": st.get("model"), "mode": st.get("mode"),
+            "preflight": st.get("preflight")}
 
 
 def trace_lines(d: Path, since: int) -> dict:
@@ -611,6 +612,10 @@ class Handler(BaseHTTPRequestHandler):
                 if b.get("headed"):
                     # Safe on resume/rerun/start: Playwright MCP relaunches; falls back to headless if no display.
                     args = apply_headed(args, True)
+                if b.get("run_anyway") and args[0] in ("test", "resume", "rerun"):
+                    args.append("--run-anyway")
+                if b.get("skip_preflight") and args[0] in ("test", "resume", "rerun"):
+                    args.append("--skip-preflight")
                 j = Job(args)
                 JOBS[j.id] = j
                 return self._send(200, j.info())

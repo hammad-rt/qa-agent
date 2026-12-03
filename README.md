@@ -101,6 +101,8 @@ General rules: `core/core-testing-spec.md`. Project packs: `packs/<slug>/` (Savo
 
 ## Use
     .venv/bin/python -m agent_tester check
+    # Start also runs this health check (model, tracker, plan URLs, login pages, ticket env, deploy).
+    # --skip-preflight skips it; --run-anyway starts anyway after a hard failure (model down or env mismatch).
     .venv/bin/python -m agent_tester test 180966 --case TC3 --dry-run   # plan + gaps only
     .venv/bin/python -m agent_tester test 180966 --case TC3
     .venv/bin/python -m agent_tester resume runs/<run folder>

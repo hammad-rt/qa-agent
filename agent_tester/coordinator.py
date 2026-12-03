@@ -432,7 +432,13 @@ def _run_case(plan, case, state, testers, judge, max_retries, manual_login=None,
                     outages += 1
                     attempt -= 1
                     state.checkpoint(f"{case.id} ({app}): model server unreachable, waiting for it to come back")
-                    if wait_for_model():
+                    from . import guidance as _G
+                    _G.note_waiting(state, "the model server (your note is read at the first call after it returns)")
+                    try:
+                        back = wait_for_model()
+                    finally:
+                        _G.note_waiting(state, None)
+                    if back:
                         continue
                 if changed or attempt > max_retries:  # never replay a turn that changed data; mark the case and go on
                     state.checkpoint(f"{case.id} ({app}) failed: {type(e).__name__}: {e}")
@@ -508,7 +514,13 @@ def _run_case(plan, case, state, testers, judge, max_retries, manual_login=None,
             except Exception as e:                # noqa: BLE001
                 if left and is_retryable(e):      # model server dropped: wait for it and ask the judge again
                     state.checkpoint(f"{case.id}: judge lost the model server, waiting for it to come back")
-                    if wait_for_model():
+                    from . import guidance as _G
+                    _G.note_waiting(state, "the model server (your note is read at the first call after it returns)")
+                    try:
+                        back = wait_for_model()
+                    finally:
+                        _G.note_waiting(state, None)
+                    if back:
                         continue
                 raise
     except Exception as e:                        # noqa: BLE001  judge output unusable; keep the run going

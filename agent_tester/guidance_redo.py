@@ -140,8 +140,8 @@ def accompanying_notes(state, plan, hit: dict, window_sec: int = 120) -> list[tu
         if not text:
             return False
         targets = {t.upper() for t in guide_targets(text, plan)}
-        if targets and not targets <= cases:
-            return False
+        if not targets or not targets <= cases:
+            return False          # a note joins a redo batch only when it names the redo case; the rest go to the live case
         return True
 
     def take(i: int, row: dict) -> bool:
@@ -221,6 +221,15 @@ def infer_redo(state, plan) -> int:
         if i not in done:
             done.append(i)
     texts = [hit["text"]] + [txt for _, txt in batch if txt and txt != hit["text"]]
+    try:
+        from . import guidance as G
+        by_idx = {r["_idx"]: r["id"] for r in G.rows(state.dir)}
+        for i in [hit["note_idx"]] + [i for i, _ in batch]:
+            if i in by_idx:
+                G.mark(state, by_idx[i], status="applied", case_id=hit["cases"][0],
+                       waiting_on="")      # shown as "applied to the redo of TC3"
+    except Exception:  # noqa: BLE001  the status line is a courtesy; the redo must still be queued
+        pass
     got = 0
     for cid in hit["cases"]:
         if CQ.request_redo(state, plan, cid, "after_current", f"asked in a note: {hit['text'][:80]}", "text",

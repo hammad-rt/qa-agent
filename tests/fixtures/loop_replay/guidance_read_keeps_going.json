@@ -1,0 +1,65 @@
+{
+  "id": "guidance_read_keeps_going",
+  "source": {
+    "note": "Synthetic: a note typed while the agent is reading is delivered without throwing the read away."
+  },
+  "app": "portal",
+  "case_id": "TC2",
+  "title": "Second case",
+  "area": "portal_shipping_only",
+  "expected": "Totals are unchanged.",
+  "steps": [
+    {
+      "n": 1,
+      "text": "Open the order",
+      "app": "portal"
+    },
+    {
+      "n": 2,
+      "text": "Read the totals",
+      "app": "portal"
+    }
+  ],
+  "pages": {
+    "home": "### Page\n- Page URL: https://portal.example.test/home\n- Page Title: Example Store | Home\n### Snapshot\n```yaml\n- generic [active] [ref=e1]:\n  - heading \"Home\" [ref=e2]\n```"
+  },
+  "events": [
+    {
+      "before_call": 0,
+      "guidance": {
+        "id": "g1",
+        "text": "use the admin account for CRM"
+      }
+    }
+  ],
+  "calls": [
+    {
+      "tool": "browser_snapshot",
+      "args": {},
+      "page": "home"
+    },
+    {
+      "tool": "mark_step",
+      "args": {
+        "n": 1,
+        "reason": ""
+      }
+    },
+    {
+      "tool": "mark_step",
+      "args": {
+        "n": 2,
+        "reason": ""
+      }
+    }
+  ],
+  "expect": {
+    "max_held": 0,
+    "note_status": {
+      "g1": "delivered"
+    },
+    "notes_in_view": [
+      "use the admin account"
+    ]
+  }
+}

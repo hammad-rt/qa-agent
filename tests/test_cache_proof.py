@@ -81,8 +81,9 @@ class ExtractMarkers(unittest.TestCase):
 class ResetAndSensitive(unittest.TestCase):
     def test_default_reset_wording(self):
         self.assertTrue(is_cache_reset_text("Run Quick Repair and Rebuild"))
-        self.assertTrue(is_cache_reset_text("Hard-reload each page (bypass the cache)"))
-        self.assertTrue(is_cache_reset_text("a hard cache reset"))
+        # browser-only resets can't change server-rendered markers, so they don't count
+        self.assertFalse(is_cache_reset_text("Hard-reload each page (bypass the cache)"))
+        self.assertFalse(is_cache_reset_text("a hard cache reset"))
         self.assertFalse(is_cache_reset_text("Open the order and Save"))
 
     def test_pack_sidecar_patterns_and_repair_case(self):

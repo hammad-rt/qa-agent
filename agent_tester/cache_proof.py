@@ -4,8 +4,12 @@ checks JS, CSS or template behaviour is NOT VERIFIED (cache) instead of FAIL.
 
 Detection is generic. Which steps count as cache resets can come from the pack
 (`cache_probe.reset_steps` in pack.yaml or packs/<slug>/cache_probe.yaml).
-Core already treats Quick Repair, hard-reload, "bypass the cache" and
-"hard cache reset" as resets.
+Core treats Quick Repair and Rebuild Extensions as resets.
+
+Browser-only resets (hard-reload, "bypass the cache", a hard cache reset in the
+browser) are deliberately NOT reset steps here: the markers are read from the
+server's HTML, which a browser reset cannot change, so they would always look
+"unchanged" and turn every JS/CSS/template result into NOT VERIFIED (cache).
 """
 from __future__ import annotations
 
@@ -18,12 +22,10 @@ from urllib.parse import urljoin, urlparse
 
 import yaml
 
-# Default step patterns (app-agnostic). Pack config may add more.
+# Default server-side reset step patterns (app-agnostic). Pack config may add more,
+# but only steps that make the server re-render asset version markers belong here.
 DEFAULT_RESET_PATTERNS = (
     r"quick\s*repair",
-    r"hard-?reload",
-    r"bypass the cache",
-    r"hard cache reset",
     r"rebuild extensions",
 )
 

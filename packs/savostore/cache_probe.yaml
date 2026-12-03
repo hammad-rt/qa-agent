@@ -1,11 +1,10 @@
 # Pack-specific cache-reset detection and pages to read asset version markers from.
-# Core already treats Quick Repair, hard-reload, "bypass the cache" and
-# "hard cache reset" as reset steps; the list below is the pack's own wording.
+# Core already treats Quick Repair and Rebuild Extensions as reset steps; the list
+# below is the pack's own wording. Only server-side steps belong here: a browser
+# hard-reload cannot change the server's ?v= token, so it would always look stale.
 # {base} is not interpolated here: `app` + `path` is joined with the run's app URL.
 reset_steps:
   - "Quick Repair"
-  - "Hard-reload"
-  - "bypass the cache"
   - "Rebuild Extensions"
 pages:
   - app: portal

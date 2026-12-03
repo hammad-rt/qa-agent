@@ -58,6 +58,10 @@ button.ghost{background:transparent;border-color:transparent;color:var(--mute)}b
 .head .acts{display:flex;gap:8px;flex-wrap:wrap}.head .acts>span{display:inline-flex;gap:8px;flex-wrap:wrap}
 pre.console{background:#060a14;border:1px solid var(--line);border-radius:var(--r);padding:12px;white-space:pre-wrap;max-height:42vh;overflow:auto;margin:0 0 12px;font:12.5px/1.5 var(--mono);color:#cbd5e1}
 .ask{display:flex;gap:8px;padding:12px;border:1px solid #a16207;border-radius:var(--r);background:var(--warn-bg);margin-bottom:14px;align-items:center;box-shadow:var(--sh)}.ask input{flex:1}
+.preflight-bar{display:none;margin:0 20px;padding:10px 14px;border:1px solid var(--line2);border-radius:var(--r);background:var(--panel2);gap:10px;align-items:flex-start}
+.preflight-bar.on{display:flex}.preflight-bar.block{border-color:#7f2a2e;background:var(--bad-bg)}.preflight-bar.warn{border-color:#a16207;background:var(--warn-bg)}
+.preflight-bar .body{flex:1;min-width:0;font-size:13.5px;white-space:pre-wrap}.preflight-bar b{display:block;margin-bottom:4px}
+.preflight_blocked{background:var(--blk-bg);color:var(--blk)}
 .appr{border-color:var(--acc);background:#0f1d36}
 .ev{border-left:2px solid var(--line2);padding:6px 12px;margin-left:6px;font-size:14px}
 .ev.step{border-color:var(--acc)}.ev.fin{border-color:var(--ok)}.ev.err{border-color:var(--bad);background:#2a1012}
@@ -161,6 +165,7 @@ input[type=checkbox]{width:16px;height:16px;accent-color:var(--acc);cursor:point
 <main><div id="staleBar" role="alert" style="display:none;position:fixed;left:50%;transform:translateX(-50%);bottom:16px;z-index:50;max-width:720px;box-shadow:0 6px 20px #0008;background:#3b2a05;color:#fde68a;border:1px solid #a16207;border-radius:8px;padding:8px 12px;margin:0 0 10px">The web UI server is running older code than this page, so some choices (like &ldquo;Only this ticket&rdquo;) are ignored. When no run is going, stop <code>agent_tester web</code> and start it again.</div>
   <div class="head"><div><h2 id="title" aria-live="polite">Pick a run or start one</h2><div id="sub" class="mute"></div></div>
     <div class="acts"><button id="execBtn" class="pri" onclick="execPlan()" style="display:none" title="Run the cases of this plan-only draft, with the answers you already gave">Run this plan</button><button id="resumeBtn" onclick="resume()" style="display:none">Resume</button><span id="rerunBtns" style="display:none"><button id="rerunAll" onclick="rerun({})" title="Run every case again from the start, same plan">Rerun all</button><button id="rerunFailed" onclick="rerun({failed:true})" title="Run again only the cases that did not pass">Rerun not passed</button><button onclick="fresh()" title="Plan this task again from scratch, then run">New plan</button></span><button id="jiraSendBtn" onclick="sendJira()" style="display:none" title="Add one results comment to the existing Jira issue, after you approve">Send results to Jira</button><button id="stopBtn" class="dan" onclick="stopJob()" style="display:none">Stop</button></div></div>
+  <div id="preflightBar" class="preflight-bar" role="status"></div>
   <div class="tabs" role="tablist" id="tabBar"><div class="tab on" data-p="live" role="tab" tabindex="0" aria-selected="true" data-i="live">Live</div><div class="tab" data-p="cases" role="tab" tabindex="0" data-i="list">Cases</div><div class="tab" data-p="shots" role="tab" tabindex="0" data-i="img">Screenshots</div><div class="tab" data-p="log" role="tab" tabindex="0" data-i="act">Actions</div><div class="tab" data-p="report" role="tab" tabindex="0" data-i="doc">Report</div><div class="tab" data-p="know" role="tab" tabindex="0" data-i="book">Knowledge</div><div class="tab" data-p="mem" role="tab" tabindex="0" data-i="db">Memory</div></div>
   <div id="guideRow" class="guide" aria-label="Guidance for the agent"><div style="flex:1;display:flex;flex-direction:column;gap:4px;min-width:0"><textarea id="guideIn" rows="2" onkeydown="if(event.key=='Enter'&&(event.ctrlKey||event.metaKey))sendGuide()" aria-label="Guidance for the agent" placeholder="Guide the agent, e.g. &quot;the phone field is under Contact details&quot;. No passwords."></textarea><div id="guideHint" class="hint"></div></div><div style="display:flex;flex-direction:column;gap:6px"><button class="pri" onclick="sendGuide()">Send to agent</button><span id="guideMsg" class="mute" role="status"></span></div></div>
   <div id="live" class="pane on">
@@ -201,7 +206,23 @@ function caseStrip(plan,res,status){const cs=(plan||{}).cases||[];if(!cs.length)
   return `<li><button class="${k}" title="${esc(c.id)} ${esc(c.title||'')}: ${esc(word)}" aria-label="${esc(c.id)} ${esc(word)}" onclick="goCase('${esc(c.id)}')">${VI[k]?ic(VI[k]):''}${esc(short)}</button></li>`}).join('')}</ul>`}
 function goCase(id){const t=[...document.querySelectorAll('.tab')].find(x=>x.dataset.p=='live');t.click();const d=[...document.querySelectorAll('#events details.blk')].find(x=>x.dataset.id==id);
  if(d){d.open=true;d.scrollIntoView({block:'start',behavior:matchMedia('(prefers-reduced-motion:reduce)').matches?'auto':'smooth'})}else{[...document.querySelectorAll('.tab')].find(x=>x.dataset.p=='cases').click()}}
-const stLabel=x=>({dry_run:'plan only'}[x]||x);
+const stLabel=x=>({dry_run:'plan only',preflight_blocked:'stopped at health check'}[x]||x);
+let lastPreflight=null;
+function showPreflight(d){const bar=$('#preflightBar');if(!bar)return;
+ const pf=d.preflight,s=(d.summary||{}).status;lastPreflight=pf;
+ if(!pf||pf.skipped){bar.className='preflight-bar';bar.innerHTML='';return}
+ const finds=(pf.findings||[]).filter(f=>f.severity==='block'||f.severity==='warn');
+ if(!finds.length&&!pf.blocked&&!pf.overridden){bar.className='preflight-bar';bar.innerHTML='';return}
+ const blocked=!!pf.blocked||s==='preflight_blocked';
+ const lines=finds.map(f=>`[${f.severity==='block'?(pf.overridden?'BLOCK (overridden)':'BLOCK'):'warn'}] ${f.text}`);
+ const btn=(blocked&&!(job&&job.running))?`<button onclick="resume()" title="Run the health check again, then start if it passes">Check again</button><button class="pri" onclick="runAnyway()" title="Start this run even though the health check failed">Run anyway</button>`:'';
+ bar.className='preflight-bar on '+(blocked?'block':(finds.some(f=>f.severity==='warn')?'warn':''));
+ bar.innerHTML=`<div class="body"><b>Health check</b>${esc(lines.join('\n'))}</div>${btn}`;
+}
+async function runAnyway(){if(!cur)return;if(job&&job.running){alert('A run is still going; stop it or wait for it to finish.');return}
+ const hard=((lastPreflight||{}).findings||[]).filter(f=>f.severity==='block').map(f=>'- '+f.text).join('\n');
+ if(!confirm('Start this run even though the health check failed?\n'+(hard||'')))return;
+ try{const b=await baseFor(cur);job=await api('/api/start',{resume:cur,run_anyway:true,headed:headedOpt()});outLen=0;jobOut='';jobBase=b;pollJob()}catch(e){alert(e.message||e)}}
 function nearBottom(el){return el.scrollHeight-el.scrollTop-el.clientHeight<40}
 function setHTML(el,html){if(typeof el=='string')el=$(el);if(!el||el._h===html)return;
  if(el.contains(document.activeElement)&&document.activeElement!==document.body&&/INPUT|TEXTAREA|SELECT/.test(document.activeElement.tagName)&&!/checkbox|radio|button/.test(document.activeElement.type))return;
@@ -361,6 +382,7 @@ async function refresh(){if(!cur)return;let d;
  cliPrompt(d.prompt);lastPlan=d.plan;picked=(d.mode||{}).cases||null;lastResults=d.results||{};
  try{const s=d.summary;curLive=s.status=='running';guideShow();setHTML('#title',`#${esc(s.task)} on ${esc(s.env||'')} <span class="pill ${s.status}">${esc(stLabel(s.status))}</span>`);
   setHTML('#sub',`${progress(s.counts,s.cases)}<div class="stats"><span class="stat"><b>${s.done}/${s.cases}</b>cases done</span>${pills(s.counts)}<span class="mute">${esc(s.last||'')}</span></div>${caseStrip(d.plan,lastResults,s.status)}`);$('#resumeBtn').style.display=(s.status=='paused'&&!(job&&job.running))?'':'none';$('#execBtn').style.display=(s.status=='dry_run'&&s.cases&&!(job&&job.running))?'':'none';$('#rerunBtns').style.display=(s.status!='running'&&!(job&&job.running))?'':'none';{const hp=!!((d.plan||{}).cases||[]).length;$('#rerunAll').innerHTML=ic('redo')+(hp?'Rerun all':'Start again');$('#rerunAll').dataset.mode=hp?'':'start';$('#rerunAll').style.display=s.status=='dry_run'?'none':'';$('#rerunAll').title=hp?'Run every case again from the start, same plan':'This run stopped before it had a plan: start the same task again';$('#rerunFailed').style.display=hp&&s.done?'':'none';$('#jiraSendBtn').style.display=(s.can_send_jira&&!(job&&job.running))?'':'none'}}catch(e){console.error(e)}
+ try{showPreflight(d)}catch(e){console.error('preflight',e)}
  const key=JSON.stringify(d);if(key!==lastDetail){lastDetail=key;try{render(d)}catch(e){console.error('render',e)}}
  if(!(job&&job.running&&job.run_dir===cur)){try{const k=await api(`/api/runs/${cur}/console`);savedCon[cur]=k.text||''}catch(e){}}showConsole();
  try{const t=await api(`/api/runs/${cur}/trace?since=${traceNext}`);if(!traceNext){blocks=[];openBlock=null}

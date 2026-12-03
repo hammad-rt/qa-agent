@@ -41,6 +41,8 @@ Every case gets exactly one label. Every label other than PASS gets a "What this
 | PARTIAL | Some checks passed, at least one failed or could not be checked |
 | BLOCKED | The app or environment prevents the test (for example only M-Pesa offered) |
 | NOT VERIFIED | The step ran but the outcome cannot be observed from the available tools |
+| NOT VERIFIED (cache) | Set by code only, never by the judge: a JS/CSS/template case FAILED (or was PARTIAL) after a server-side cache reset (e.g. Quick Repair) that left the asset version marker unchanged, so the browser may have run old code. The judge's FAIL and actual stay in the note. PASS is never overridden. |
+| NOT TESTED | The UI cannot produce the data the case needs. Set by the data-prep path, not a FAIL. |
 | SKIPPED | Not run, by user decision or because a prerequisite was skipped |
 | AGENT INCOMPLETE | The agent hit its step or time limit, got stuck, or a required step is missing from the action log. Not an app problem; excluded from bug counts |
 

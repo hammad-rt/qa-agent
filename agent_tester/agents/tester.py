@@ -1716,6 +1716,11 @@ def make_tester(settings: Settings, pack, env: str, policy: Policy, run_dir: Pat
                                  settings.max_minutes_per_case, keep_emails=keep, memory=memory, ledger=Ledger(state),
                                  helpers=helpers, pack=pack, env=env, toolset=toolset)
             sess.app_urls = {a: u for a, u in (urls or {}).items() if u}
+            try:
+                from ..cache_proof import capture as _cache_capture
+                _cache_capture(state, brief, pack, phase="before", base_urls=sess.app_urls)
+            except Exception:
+                log.warning("cache-proof baseline capture failed", exc_info=True)
             base_url = urls.get(app) or pack.url(app, env)
             if brief.get("discovery"):
                 instr = prompts.DISCOVERY.format(app_label=pack.apps[app].get("label", app), base_url=base_url, env=env)
@@ -1795,6 +1800,12 @@ def make_tester(settings: Settings, pack, env: str, policy: Policy, run_dir: Pat
         finally:
             policy.read_only = was_ro
             policy.prep = was_prep
+        try:
+            from ..cache_proof import capture as _cache_capture
+            _cache_capture(state, brief, pack, phase="after",
+                           base_urls=getattr(sess, "app_urls", None))
+        except Exception:
+            log.warning("cache-proof post-reset capture failed", exc_info=True)
         if not sess.finished and not sess.result.limit_hit:
             sess.result.stuck = True
             sess.result.notes = sess.result.notes or "tester stopped without calling finish()"

@@ -11,7 +11,7 @@ from jinja2 import Environment, select_autoescape
 
 from ..redact import redact
 
-ORDER = ["PASS", "FAIL", "PARTIAL", "BLOCKED", "NOT VERIFIED", "SKIPPED", "AGENT INCOMPLETE"]
+ORDER = ["PASS", "FAIL", "PARTIAL", "BLOCKED", "NOT VERIFIED", "NOT VERIFIED (cache)", "NOT TESTED", "SKIPPED", "AGENT INCOMPLETE"]
 
 TEMPLATE = """<!doctype html><html><head><meta charset="utf-8"><title>QA #{{ plan.task_id }}</title>
 <style>body{font-family:system-ui,sans-serif;margin:2rem;max-width:1100px;color:#202124}
@@ -115,7 +115,7 @@ def build_report(state, pack=None, pdf: bool | None = None) -> Path:
     html = Environment(autoescape=select_autoescape(default=True)).from_string(TEMPLATE).render(
         plan=plan, results=results, counts=counts, order=ORDER, run_id=state.dir.name,
         pack_name=pack.config.get("name") if pack else None, drafts=drafts, done=done,
-        not_done=[r for r in results.values() if r.verdict in ("BLOCKED", "NOT VERIFIED", "AGENT INCOMPLETE")],
+        not_done=[r for r in results.values() if r.verdict in ("BLOCKED", "NOT VERIFIED", "NOT VERIFIED (cache)", "NOT TESTED", "AGENT INCOMPLETE")],
         baseline=base, final=fin, snap_keys=list(dict.fromkeys([*base, *fin])),
         ledger=state.data.get("ledger", []), unrestored=[u for u in state.data.get("settings", {}).values() if not u["verified"]],
         learned=state.data.get("learned"), model=state.data.get("model"), notes=state.data.get("notes", []), tool_requests=state.data.get("tool_requests", []),

@@ -88,17 +88,12 @@ def _closed_checker(rm):
 
 
 def cmd_check(settings: Settings) -> int:
-    import requests
-
+    from .preflight.health import probe_row
     from .preflight.pack_loader import load_pack
     rows = []
 
     def probe(name, url, **kw):
-        try:
-            r = requests.get(url, timeout=10, **kw)
-            rows.append((name, url, str(r.status_code)))
-        except requests.RequestException as e:
-            rows.append((name, url, f"unreachable ({type(e).__name__})"))
+        rows.append(probe_row(name, url, **kw))
 
     probe("LLM", settings.llm_base_url.rstrip("/") + "/models")
     hdr = {"X-Redmine-API-Key": settings.redmine_api_key} if settings.redmine_api_key else {}
@@ -225,7 +220,7 @@ def with_cases_file(bundle, text: str, name: str, prefix: str = "Test Cases - ")
 def cmd_test(settings: Settings, task_id: int | str, case: str | None, env: str, dry_run: bool,
              retest_bug: int | None = None, email: bool = False, email_progress: bool = False,
              fresh_plan: bool = False, draft_run: str | None = None, subtasks: bool = True,
-             cases_file: Path | None = None) -> int:
+             cases_file: Path | None = None, skip_preflight: bool = False, run_anyway: bool = False) -> int:
     from . import gate
     from .agents.planner import plan_task
     from .plan_checks import check_plan
@@ -445,6 +440,9 @@ def cmd_test(settings: Settings, task_id: int | str, case: str | None, env: str,
     state.data["model"] = model_fingerprint(settings)
     state.data["mode"] = {"retest_bug": retest_bug, "cases": only, "email": email, "email_progress": email_progress,
                           "subtasks": bool(subtasks)}
+    from .preflight.health import ticket_from_bundle
+    state.data["preflight_ticket"] = ticket_from_bundle(bundle, task_text)
+    state.data["preflight_opts"] = {"skip": skip_preflight, "run_anyway": run_anyway}
     return _execute(settings, pack, plan, state, policy, memory)
 
 
@@ -454,6 +452,7 @@ def _execute(settings, pack, plan, state, policy, memory) -> int:
     from .coordinator import RunPaused, run_plan
     from .end_of_run import export_memory, finish_memory
     from .ledger import Ledger
+    from .preflight.health import apply_health
     from .reliability import RunLock, RunLocked, apply_retention
     from .report.builder import build_report
 
@@ -466,6 +465,11 @@ def _execute(settings, pack, plan, state, policy, memory) -> int:
     progress = Progress(state, len(plan.cases), notifier=notifier if mode.get("email_progress") else None)
     try:
         with RunLock(settings.runs_dir / ".run.lock"):
+            # Inside the lock: it writes state.json, which a live run of the same folder also writes.
+            stopped = apply_health(settings, pack, plan, state)
+            if stopped is not None:
+                _close_memory(memory)
+                return stopped
             tester = make_tester(settings, pack, plan.env, policy, state.dir, memory=memory)
             testers = {app: tester for app in pack.apps}
             state.data["pack_root"] = str(pack.root)
@@ -534,7 +538,17 @@ def _execute(settings, pack, plan, state, policy, memory) -> int:
     return 0 if all(r and r.verdict != "AGENT INCOMPLETE" for r in results.values()) else 4
 
 
-def cmd_resume(settings: Settings, run_dir: Path) -> int:
+def _close_memory(memory) -> None:
+    store = getattr(memory, "store", None)
+    if store is not None and hasattr(store, "close"):
+        try:
+            store.close()
+        except Exception:  # noqa: BLE001
+            pass
+
+
+def cmd_resume(settings: Settings, run_dir: Path, skip_preflight: bool = False,
+               run_anyway: bool = False) -> int:
     from . import gate
     from .preflight.pack_loader import find_pack
     from .run_state import RunState
@@ -550,6 +564,7 @@ def cmd_resume(settings: Settings, run_dir: Path) -> int:
     policy = from_pack(pack, plan.env, approver=gate.console_approver())
     policy.preapprove(state.data.get("preapproved", []))
     run_sites(policy, plan)
+    state.data["preflight_opts"] = {"skip": skip_preflight, "run_anyway": run_anyway}
     return _execute(settings, pack, plan, state, policy, open_memory(settings, pack))
 
 
@@ -629,7 +644,7 @@ def cmd_leftovers(run_dir: Path) -> int:
 
 
 def cmd_rerun(settings: Settings, task_id: int | str, cases: str | None, src_run: str | None = None,
-              failed: bool = False) -> int:
+              failed: bool = False, skip_preflight: bool = False, run_anyway: bool = False) -> int:
     """Rerun selected cases from the latest approved plan. Goes through the plan gate again."""
     from . import gate
     from .modes import filter_plan, latest_plan, parse_cases
@@ -676,7 +691,8 @@ def cmd_rerun(settings: Settings, task_id: int | str, cases: str | None, src_run
         print(e)
         return 1
     if src_run and (failed or cases) and len(plan.cases) < len(old.cases) and not repair_added:
-        return _rerun_in_place(settings, src, [c.id for c in plan.cases])
+        return _rerun_in_place(settings, src, [c.id for c in plan.cases],
+                               skip_preflight=skip_preflight, run_anyway=run_anyway)
     pack = _pack_for_run(settings, plan)
     state = RunState.new(settings.runs_dir, task_id)
     print(f"Rerunning {', '.join(c.id for c in plan.cases)} from {src.name}. Run folder: {state.dir}")
@@ -704,10 +720,19 @@ def cmd_rerun(settings: Settings, task_id: int | str, cases: str | None, src_run
     state.set_plan(plan)
     state.data.update(approved=True, preapproved=pre, model=model_fingerprint(settings),
                       mode={"rerun_of": src.name, "cases": [c.id for c in plan.cases]})
+    try:
+        import json as _json
+        prev = _json.loads((src / "state.json").read_text())
+        if prev.get("preflight_ticket"):
+            state.data["preflight_ticket"] = prev["preflight_ticket"]
+    except (OSError, ValueError, TypeError):
+        pass
+    state.data["preflight_opts"] = {"skip": skip_preflight, "run_anyway": run_anyway}
     return _execute(settings, pack, plan, state, policy, open_memory(settings, pack))
 
 
-def _rerun_in_place(settings: Settings, run_dir: Path, case_ids: list[str]) -> int:
+def _rerun_in_place(settings: Settings, run_dir: Path, case_ids: list[str],
+                    skip_preflight: bool = False, run_anyway: bool = False) -> int:
     """"Rerun not passed" / one case: continue the same run folder, redo only these cases, keep the passes."""
     from . import gate
     from .run_state import RunState
@@ -723,6 +748,7 @@ def _rerun_in_place(settings: Settings, run_dir: Path, case_ids: list[str]) -> i
     policy = from_pack(pack, plan.env, approver=gate.console_approver())
     policy.preapprove(state.data.get("preapproved", []))
     run_sites(policy, plan)
+    state.data["preflight_opts"] = {"skip": skip_preflight, "run_anyway": run_anyway}
     return _execute(settings, pack, plan, state, policy, open_memory(settings, pack))
 
 
@@ -1124,6 +1150,9 @@ def _main(argv=None) -> int:
                    help="test only this ticket, not its subtasks and related tickets")
     t.add_argument("--email", action="store_true", help="email the report to REPORT_EMAIL_TO")
     t.add_argument("--email-progress", action="store_true", help="also email start, halfway, pause and finish")
+    t.add_argument("--skip-preflight", action="store_true", help="do not run the Start health check")
+    t.add_argument("--run-anyway", action="store_true",
+                   help="start even if the health check found a hard failure")
     rr = sub.add_parser("rerun")
     rr.add_argument("task_id", help="Redmine issue number, or a Jira key like PROJ-123")
     rr.add_argument("--tracker", choices=("redmine", "jira"), default=None, help="force the tracker for task_id")
@@ -1131,6 +1160,9 @@ def _main(argv=None) -> int:
     rr.add_argument("--from", dest="src_run", default=None, help="run folder whose plan to rerun (default: latest approved)")
     rr.add_argument("--failed", action="store_true", help="only the cases that did not PASS in --from")
     rr.add_argument("--headed", action="store_true", help="show the testers' browser windows")
+    rr.add_argument("--skip-preflight", action="store_true", help="do not run the Start health check")
+    rr.add_argument("--run-anyway", action="store_true",
+                    help="start even if the health check found a hard failure")
     wp = sub.add_parser("web", help="open the web UI (runs, live steps, reports)")
     wp.add_argument("--port", type=int, default=8765)
     wp.add_argument("--host", default="127.0.0.1")
@@ -1144,10 +1176,13 @@ def _main(argv=None) -> int:
     r = sub.add_parser("resume")
     r.add_argument("run_dir", type=Path)
     r.add_argument("--headed", action="store_true", help="show the testers' browser windows")
+    r.add_argument("--skip-preflight", action="store_true", help="do not run the Start health check")
+    r.add_argument("--run-anyway", action="store_true",
+                   help="start even if the health check found a hard failure")
     c = sub.add_parser("correct")
     c.add_argument("run_dir", type=Path)
     c.add_argument("case_id")
-    c.add_argument("verdict", choices=["PASS", "FAIL", "PARTIAL", "BLOCKED", "NOT VERIFIED", "SKIPPED", "AGENT INCOMPLETE"])
+    c.add_argument("verdict", choices=["PASS", "FAIL", "PARTIAL", "BLOCKED", "NOT VERIFIED", "NOT VERIFIED (cache)", "NOT TESTED", "SKIPPED", "AGENT INCOMPLETE"])
     c.add_argument("why")
     c.add_argument("--general", action="store_true")
     c.add_argument("--project")
@@ -1208,9 +1243,10 @@ def _main(argv=None) -> int:
             a.env = env
         return cmd_test(settings, a.task_id, a.case, a.env, a.dry_run, a.retest_bug, a.email, a.email_progress,
                         fresh_plan=a.fresh_plan, draft_run=a.draft_run, subtasks=a.subtasks,
-                        cases_file=a.cases_file)
+                        cases_file=a.cases_file, skip_preflight=a.skip_preflight, run_anyway=a.run_anyway)
     if a.cmd == "rerun":
-        return cmd_rerun(settings, a.task_id, a.cases, a.src_run, a.failed)
+        return cmd_rerun(settings, a.task_id, a.cases, a.src_run, a.failed,
+                         skip_preflight=a.skip_preflight, run_anyway=a.run_anyway)
     if a.cmd == "web":
         from .web.server import serve
         return serve(a.host, a.port)
@@ -1239,7 +1275,8 @@ def _main(argv=None) -> int:
         return cmd_cases(settings, a.run_dir, a.post, a.project)
     if a.cmd == "eval":
         return cmd_eval(settings, a.project, a.live, a.rebuild, a.cases)
-    return cmd_resume(settings, a.run_dir)
+    return cmd_resume(settings, a.run_dir, skip_preflight=getattr(a, "skip_preflight", False),
+                      run_anyway=getattr(a, "run_anyway", False))
 
 
 if __name__ == "__main__":

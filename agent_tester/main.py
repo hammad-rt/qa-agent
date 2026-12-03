@@ -223,7 +223,7 @@ def cmd_test(settings: Settings, task_id: int | str, case: str | None, env: str,
              cases_file: Path | None = None, skip_preflight: bool = False, run_anyway: bool = False) -> int:
     from . import gate
     from .agents.planner import plan_task
-    from .plan_checks import check_plan
+    from .plan_checks import autofix, check_plan
     from .preflight import gap_resolver as G
     from .preflight.pack_loader import find_pack
     from .preflight.redmine import Redmine
@@ -353,7 +353,8 @@ def cmd_test(settings: Settings, task_id: int | str, case: str | None, env: str,
                        url_checker=G.http_url_checker(), allow_hosts=policy.allow_hosts)
     G.ensure_account_requirements(plan, pack, env)
     G.resolve(plan.requirements, ctx)
-    issues = check_plan(plan)
+    plan = autofix(plan, pack=pack)
+    issues = check_plan(plan, pack=pack)
     if generate:
         issues += casegen.check_generated(plan, casegen.task_sources(bundle, pack.facts))
     issues += _feature_checks(feature, plan, pack)
@@ -395,7 +396,8 @@ def cmd_test(settings: Settings, task_id: int | str, case: str | None, env: str,
             plan = new
             G.ensure_account_requirements(plan, pack, env)
             G.resolve(plan.requirements, ctx)
-            issues = check_plan(plan)
+            plan = autofix(plan, pack=pack)
+            issues = check_plan(plan, pack=pack)
             if generate:
                 issues += casegen.check_generated(plan, casegen.task_sources(bundle, pack.facts))
             issues += _feature_checks(feature, plan, pack)
@@ -408,6 +410,7 @@ def cmd_test(settings: Settings, task_id: int | str, case: str | None, env: str,
     elif generate:
         state.data["case_answers"] = casegen.ask_case_questions(plan)
         plan = casegen.edit_cases(plan)
+        plan = autofix(plan, pack=pack)
         (state.dir / "generated_cases.textile").write_text(casegen.to_textile(plan, bundle.issue.get("subject", "")))
         print(f"Generated cases saved in {state.dir / 'generated_cases.textile'}. "
               f"After the run you can post them to Redmine with: cases {state.dir} --post")
@@ -431,7 +434,7 @@ def cmd_test(settings: Settings, task_id: int | str, case: str | None, env: str,
     sites = run_sites(policy, plan)
     print("\nThe browser will stay on: " + (", ".join(sites) or "no sites yet")
           + ". If the app sends it anywhere else (like a payment page), I'll ask you first.")
-    ok, pre = gate.plan_gate(plan, policy=policy, issues=check_plan(plan))
+    ok, pre = gate.plan_gate(plan, policy=policy, issues=check_plan(plan, pack=pack))
     if not ok:
         state.checkpoint("user stopped at plan gate", status="dry_run" if draft is not None else "stopped")
         return 1
@@ -553,6 +556,7 @@ def cmd_resume(settings: Settings, run_dir: Path, skip_preflight: bool = False,
     from .preflight.pack_loader import find_pack
     from .run_state import RunState
     from .tools.policy import from_pack
+    from .plan_checks import split_multi_app_steps
     state = RunState(run_dir)
     plan = state.plan
     if not plan or not state.data.get("approved"):
@@ -561,6 +565,14 @@ def cmd_resume(settings: Settings, run_dir: Path, skip_preflight: bool = False,
     import requests  # noqa: F401
     proj = _project_of(settings, plan.task_id)
     pack = find_pack(settings.packs_dir, [proj])
+    # Split mixed steps only on cases that have not finished, so completed cases keep
+    # their original step numbers in the action log and the report.
+    done = {c.id for c in plan.cases if state.result(c.id)}
+    fixed = split_multi_app_steps(plan, pack, skip_case_ids=done)
+    if fixed.model_dump(mode="json") != plan.model_dump(mode="json"):
+        plan = fixed
+        state.set_plan(plan)
+        state.checkpoint("split unstarted mixed-app steps so each surface is its own turn")
     policy = from_pack(pack, plan.env, approver=gate.console_approver())
     policy.preapprove(state.data.get("preapproved", []))
     run_sites(policy, plan)
@@ -648,7 +660,7 @@ def cmd_rerun(settings: Settings, task_id: int | str, cases: str | None, src_run
     """Rerun selected cases from the latest approved plan. Goes through the plan gate again."""
     from . import gate
     from .modes import filter_plan, latest_plan, parse_cases
-    from .plan_checks import check_plan
+    from .plan_checks import autofix, check_plan
     from .run_state import RunState
     from .tools.policy import from_pack
     if src_run:                                   # rerun the plan of one chosen run (web: "Rerun")
@@ -707,12 +719,13 @@ def cmd_rerun(settings: Settings, task_id: int | str, cases: str | None, src_run
         if G.open_questions(accts):
             print("\nStill missing: " + ", ".join(r.key for r in G.open_questions(accts)) + ". Stopping before the run.")
             return 2
-    gate.show_plan(plan, check_plan(plan))
+    plan = autofix(plan, pack=pack)
+    gate.show_plan(plan, check_plan(plan, pack=pack))
     policy = from_pack(pack, plan.env, approver=gate.console_approver())
     sites = run_sites(policy, plan)
     print("\nThe browser will stay on: " + (", ".join(sites) or "no sites yet")
           + ". If the app sends it anywhere else (like a payment page), I'll ask you first.")
-    ok, pre = gate.plan_gate(plan, policy=policy, issues=check_plan(plan))
+    ok, pre = gate.plan_gate(plan, policy=policy, issues=check_plan(plan, pack=pack))
     if not ok:
         return 1
     policy.preapprove(pre)

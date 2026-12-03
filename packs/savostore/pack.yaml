@@ -16,6 +16,7 @@ ask_accounts_each_run: true
 apps:
   portal:
     label: Customer portal
+    aliases: [portal, customer portal]
     envs:
       staging: https://staging5.rolustech.com:4225/
       preprod: https://westeros.rolustech.com:44310/   # Redmine wiki Pre_Prod_Cardentials
@@ -27,6 +28,7 @@ apps:
         password_env: SAVO_STAGING_PORTAL_PASSWORD
   crm:
     label: CRM (SuiteCRM)
+    aliases: [CRM, SuiteCRM]
     envs:
       staging: https://staging5.rolustech.com:4220/
       preprod: https://staging5.rolustech.com:44360/   # Redmine wiki Pre_Prod_Cardentials

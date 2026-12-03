@@ -13,6 +13,7 @@ from agent_tester.cache_proof import (
     is_cache_reset_case,
     is_cache_reset_text,
     is_cache_sensitive_case,
+    is_enabled,
     markers_unchanged,
     record_markers,
 )
@@ -21,6 +22,17 @@ from agent_tester.preflight.pack_loader import load_pack
 from agent_tester.run_state import RunState
 
 PACK = Path(__file__).resolve().parents[1] / "packs/savostore"
+
+
+class _EnabledPack:
+    """In-memory pack that opts in to verdict changes."""
+    root = None
+    config = {"cache_probe": {"enabled": True}}
+
+
+class _DisabledPack:
+    root = None
+    config = {"cache_probe": {"enabled": False}}
 
 HTML_V1 = """<!doctype html><html><head>
 <link rel="stylesheet" href="/static/app.css?v=token-aaa">
@@ -135,7 +147,7 @@ class CacheProofE2E(unittest.TestCase):
             out = enforce_rules(fail, JS_BRIEF, [], [StepResult(case_id="TC8", app="crm",
                                                                 screenshots=["tc8-final.png"],
                                                                 values={"seen": "old layout"})],
-                                state=st)
+                                state=st, pack=_EnabledPack())
             self.assertEqual(out.verdict, "NOT VERIFIED (cache)")
             self.assertIn("did not change", out.note)
             self.assertIn("Judge verdict was FAIL", out.note)
@@ -145,7 +157,7 @@ class CacheProofE2E(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             st = self._state(d)
             ok = CaseResult(case_id="TC8", verdict="PASS", expected=JS_BRIEF["expected"])
-            out = apply_verdict(ok, JS_BRIEF, st)
+            out = apply_verdict(ok, JS_BRIEF, st, pack=_EnabledPack())
             self.assertEqual(out.verdict, "PASS")
             self.assertIn("did not change", out.note)
 
@@ -153,7 +165,7 @@ class CacheProofE2E(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             st = self._state(d)
             for v in ("BLOCKED", "NOT VERIFIED", "SKIPPED", "AGENT INCOMPLETE"):
-                r = apply_verdict(CaseResult(case_id="TC8", verdict=v), JS_BRIEF, st)
+                r = apply_verdict(CaseResult(case_id="TC8", verdict=v), JS_BRIEF, st, pack=_EnabledPack())
                 self.assertEqual(r.verdict, v)
 
     def test_changed_token_keeps_fail(self):
@@ -162,14 +174,14 @@ class CacheProofE2E(unittest.TestCase):
             fail = CaseResult(case_id="TC8", verdict="FAIL", actual="missing", values={"x": 1})
             out = enforce_rules(fail, JS_BRIEF, [], [StepResult(case_id="TC8", app="crm",
                                                                 screenshots=["s.png"], values={"x": 1})],
-                                state=st)
+                                state=st, pack=_EnabledPack())
             self.assertEqual(out.verdict, "FAIL")
 
     def test_non_js_case_is_not_overridden(self):
         with tempfile.TemporaryDirectory() as d:
             st = self._state(d)
             fail = CaseResult(case_id="TC2", verdict="FAIL", actual="value stayed 300", values={"v": 300})
-            out = apply_verdict(fail, PLAIN_BRIEF, st)
+            out = apply_verdict(fail, PLAIN_BRIEF, st, pack=_EnabledPack())
             self.assertEqual(out.verdict, "FAIL")
 
     def test_capture_skips_non_reset_case(self):
@@ -178,6 +190,43 @@ class CacheProofE2E(unittest.TestCase):
             got = capture(st, PLAIN_BRIEF, load_pack(PACK), phase="before", html=HTML_V1)
             self.assertEqual(got, set())
             self.assertNotIn("cache_proof", st.data)
+
+
+class OptIn(unittest.TestCase):
+    """Verdict changes are off unless the pack sets cache_probe.enabled: true."""
+
+    def _state(self, tmp):
+        st = RunState(Path(tmp) / "run")
+        capture(st, REPAIR_BRIEF, load_pack(PACK), phase="before", html=HTML_V1)
+        capture(st, REPAIR_BRIEF, load_pack(PACK), phase="after", html=HTML_V1_AGAIN)
+        return st
+
+    def test_savostore_is_off(self):
+        pack = load_pack(PACK)
+        self.assertFalse(is_enabled(pack))
+        self.assertFalse(is_enabled(None))
+        self.assertFalse(is_enabled(_DisabledPack()))
+        self.assertFalse(is_enabled(type("P", (), {"root": None, "config": {}})()))
+        self.assertTrue(is_enabled(_EnabledPack()))
+
+    def test_disabled_pack_keeps_fail(self):
+        with tempfile.TemporaryDirectory() as d:
+            st = self._state(d)
+            fail = CaseResult(case_id="TC8", verdict="FAIL", expected=JS_BRIEF["expected"],
+                              actual="the new field is missing", values={"seen": "old layout"})
+            out = enforce_rules(fail, JS_BRIEF, [], [StepResult(case_id="TC8", app="crm",
+                                                                screenshots=["tc8-final.png"],
+                                                                values={"seen": "old layout"})],
+                                state=st, pack=load_pack(PACK))
+            self.assertEqual(out.verdict, "FAIL")
+            out2 = apply_verdict(CaseResult(case_id="TC8", verdict="FAIL", actual="missing"),
+                                 JS_BRIEF, st)  # no pack: default off
+            self.assertEqual(out2.verdict, "FAIL")
+
+    def test_capture_still_records_when_disabled(self):
+        with tempfile.TemporaryDirectory() as d:
+            st = self._state(d)
+            self.assertIs(markers_unchanged(st), True)
 
 
 class VerdictLiteralWiring(unittest.TestCase):

@@ -9,7 +9,7 @@ from pydantic import BaseModel, Field, StringConstraints
 # A task is a Redmine issue number or a Jira key like PROJ-123 (any other string is invalid).
 TaskRef = int | Annotated[str, StringConstraints(pattern=r"^[A-Z][A-Z0-9_]+-\d+$")]
 
-Verdict = Literal["PASS", "FAIL", "PARTIAL", "BLOCKED", "NOT VERIFIED", "SKIPPED", "AGENT INCOMPLETE"]
+Verdict = Literal["PASS", "FAIL", "PARTIAL", "BLOCKED", "NOT VERIFIED", "NOT TESTED", "SKIPPED", "AGENT INCOMPLETE"]
 
 
 class CaseType(str, Enum):
@@ -36,6 +36,16 @@ class Step(BaseModel):
     record: str | None = None         # test record this step uses (e.g. "order:A1158"), for irreversible ordering
 
 
+class DataRequirement(BaseModel):
+    """A record the case needs, with the state it must be in. Pack-specific kinds and
+    predicates live in pack data_prep rules; this is only the generic shape.
+    Record identities (order numbers, hosts) are never stored here."""
+    id: str                           # pack data_prep rule id, or a planner-given name
+    record_type: str = "record"       # e.g. "order", "quote"
+    state: dict[str, str | int | float | bool] = Field(default_factory=dict)
+    text: str = ""                    # human-readable requirement, used in BLOCKED notes
+
+
 class Requirement(BaseModel):
     key: str                          # "env.staging.portal", "account.crm.admin", "data.account_balance"
     kind: Literal["url", "account", "data", "config", "other"] = "other"
@@ -57,6 +67,7 @@ class PlannedCase(BaseModel):
     type: CaseType = CaseType.UI
     area: str | None = None           # memory area (checkout, accounts...) for loading lessons
     preconditions: list[str] = Field(default_factory=list)
+    data_requirements: list[DataRequirement] = Field(default_factory=list)
     depends_on: list[str] = Field(default_factory=list)
     steps: list[Step] = Field(default_factory=list)
     expected: str = ""

@@ -175,8 +175,8 @@
     }
   ],
   "expect": {
-    "verdict": "AGENT INCOMPLETE",
-    "note_contains": "repeating the same action without progress",
+    "verdict": "NOT VERIFIED",
+    "note_contains": "STUCK at step",
     "limit_hit": true,
     "loop": true,
     "logged_tools": [

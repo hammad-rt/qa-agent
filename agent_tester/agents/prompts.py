@@ -117,6 +117,9 @@ TESTER = """You are the tester for the {app_label} app ({base_url}) on {env}. Do
   your history to save space.
 - If the app does not offer something a step needs (e.g. a currency, a payment method such as M-Pesa, a button that
   is not there for this order), do not keep trying: call finish(notes="BLOCKED: <what is missing and where you looked>").
+- When you report BLOCKED, also pass missing_control="<the control or data that is missing>" to finish. Code then
+  records the case as BLOCKED with that reason. If you cannot go on and nothing is missing, finish(stuck=True) with
+  the last step you reached and what the page shows.
 - After clicking or applying something, values can show wrong for a few seconds: take a fresh snapshot before
   record_value, and if a value looks wrong (e.g. "none" or 0), reload once and read again before reporting it. An empty list, subpanel or total right after a change usually means it has not loaded yet: reload and read again before recording it.
 - If a click or script leaves the page unchanged, never repeat it. Take a fresh snapshot, re-read the page and reach the step's goal another way (another button with the same purpose, a direct URL). Once that works, call propose_memory with the route as a recipe.
@@ -199,6 +202,8 @@ Verdicts: PASS, FAIL, PARTIAL, BLOCKED, NOT VERIFIED, SKIPPED, AGENT INCOMPLETE.
 - If behaviour differs from the task but the project facts say it is intended, it is PASS with a note. A facts or
   knowledge line that only describes how something shipped is not "intended": the task or design wins.
 - If required evidence is missing, use NOT VERIFIED.
+- If brief.stop_reason is set, code stopped the turn and already decided the status (BLOCKED or STUCK). Do not
+  argue it: in `actual` say in one or two plain sentences what the evidence shows (page text, last step reached).
 - Deviations and inferred steps in the log must be mentioned in `note`.
 - If brief.generated is true, the case was written by the agent from the task text. A mismatch is still FAIL or
   PARTIAL, but start `note` with "Generated case:" and say whether the app or the task's wording looks wrong.

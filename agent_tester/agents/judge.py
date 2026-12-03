@@ -18,6 +18,18 @@ def enforce_rules(r: CaseResult, brief: dict, actions: list[dict], step_results:
     r.evidence = r.evidence or shots
     if r.verdict == "PASS" and not shots:
         r.verdict, r.note = "NOT VERIFIED", ((r.note or "") + " Required evidence missing.").strip()
+    req = [int(n) for n in (brief.get("required_steps") or []) if str(n).isdigit()]
+    missing = sorted(set(req) - {int(n) for sr in step_results for n in (getattr(sr, "steps_done", None) or [])}) \
+        if req else []
+    if missing and r.verdict == "PASS":
+        # done-gate: a case cannot pass with plan steps that were never performed
+        names = ", ".join(str(n) for n in missing)
+        r.verdict = "NOT VERIFIED"
+        r.note = ((r.note or "") + f" Step{'s' if len(missing) > 1 else ''} {names} not performed "
+                  f"(not marked done), so the result is not verified.").strip()
+    elif missing and r.verdict in ("FAIL", "PARTIAL") and "not performed" not in (r.note or ""):
+        names = ", ".join(str(n) for n in missing)
+        r.note = ((r.note or "") + f" Step{'s' if len(missing) > 1 else ''} {names} not performed.").strip()
     if r.verdict == "FAIL" and not (r.actual or r.values):
         r.verdict, r.note = "NOT VERIFIED", ((r.note or "") + " FAIL without expected vs actual.").strip()
     devs = [a for a in actions if a.get("deviation") or a.get("inferred")]

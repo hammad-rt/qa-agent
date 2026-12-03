@@ -39,11 +39,11 @@ Every case gets exactly one label. Every label other than PASS gets a "What this
 | PASS | Expected result seen and evidenced |
 | FAIL | The app did something different from the expected result |
 | PARTIAL | Some checks passed, at least one failed or could not be checked |
-| BLOCKED | The app or environment prevents the test (for example only M-Pesa offered) |
-| NOT VERIFIED | The step ran but the outcome cannot be observed from the available tools |
+| BLOCKED | The app or environment prevents the test (for example only M-Pesa offered, a control or data is missing, or the login backend is down). Code writes it, with the reason, when the tester reports a missing control |
+| NOT VERIFIED | The step ran but the outcome cannot be observed from the available tools. Also written by code when a turn is stopped (loop, page unchanged, limit): the note starts `STUCK at step N` (or `STUCK before step 1`); a PASS with a plan step never marked done is also changed to this |
 | NOT VERIFIED (cache) | Set by code only, never by the judge: a JS/CSS/template case FAILED (or was PARTIAL) after a server-side cache reset (e.g. Quick Repair) that left the asset version marker unchanged, so the browser may have run old code. The judge's FAIL and actual stay in the note. PASS is never overridden. |
 | SKIPPED | Not run, by user decision or because a prerequisite was skipped |
-| AGENT INCOMPLETE | The agent hit its step or time limit, got stuck, or a required step is missing from the action log. Not an app problem; excluded from bug counts |
+| AGENT INCOMPLETE | A real crash of the tester or judge (an exception). Not an app problem; excluded from bug counts |
 
 Rules:
 - A FAIL needs evidence: the expected value, the actual value, and a screenshot.

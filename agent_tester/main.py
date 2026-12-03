@@ -410,6 +410,7 @@ def cmd_test(settings: Settings, task_id: int | str, case: str | None, env: str,
     elif generate:
         state.data["case_answers"] = casegen.ask_case_questions(plan)
         plan = casegen.edit_cases(plan)
+        plan = autofix(plan, pack=pack)
         (state.dir / "generated_cases.textile").write_text(casegen.to_textile(plan, bundle.issue.get("subject", "")))
         print(f"Generated cases saved in {state.dir / 'generated_cases.textile'}. "
               f"After the run you can post them to Redmine with: cases {state.dir} --post")
@@ -555,6 +556,7 @@ def cmd_resume(settings: Settings, run_dir: Path, skip_preflight: bool = False,
     from .preflight.pack_loader import find_pack
     from .run_state import RunState
     from .tools.policy import from_pack
+    from .plan_checks import split_multi_app_steps
     state = RunState(run_dir)
     plan = state.plan
     if not plan or not state.data.get("approved"):
@@ -563,6 +565,14 @@ def cmd_resume(settings: Settings, run_dir: Path, skip_preflight: bool = False,
     import requests  # noqa: F401
     proj = _project_of(settings, plan.task_id)
     pack = find_pack(settings.packs_dir, [proj])
+    # Split mixed steps only on cases that have not finished, so completed cases keep
+    # their original step numbers in the action log and the report.
+    done = {c.id for c in plan.cases if state.result(c.id)}
+    fixed = split_multi_app_steps(plan, pack, skip_case_ids=done)
+    if fixed.model_dump(mode="json") != plan.model_dump(mode="json"):
+        plan = fixed
+        state.set_plan(plan)
+        state.checkpoint("split unstarted mixed-app steps so each surface is its own turn")
     policy = from_pack(pack, plan.env, approver=gate.console_approver())
     policy.preapprove(state.data.get("preapproved", []))
     run_sites(policy, plan)

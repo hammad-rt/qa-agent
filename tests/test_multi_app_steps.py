@@ -7,6 +7,7 @@ from pathlib import Path
 from agent_tester.coordinator import app_turns, run_plan
 from agent_tester.models import CaseResult, PlannedCase, Step, StepResult, TestPlan
 from agent_tester.plan_checks import (
+    actionable_apps_in_text,
     autofix,
     check_plan,
     named_apps_in_text,
@@ -85,6 +86,109 @@ class SplitAndCheck(unittest.TestCase):
         self.assertEqual([s.text for s in fixed.cases[0].steps],
                          [s.text for s in plan.cases[0].steps])
         self.assertEqual(check_plan(fixed, pack=PACK), [])
+
+
+class PassingMentions(unittest.TestCase):
+    def test_as_set_in_other_app_is_not_split_or_flagged(self):
+        text = "Confirm the portal total uses the rate as set in CRM"
+        self.assertEqual(named_apps_in_text(text, PACK), ["portal", "crm"])
+        self.assertEqual(actionable_apps_in_text(text, PACK), ["portal"])
+        plan = _plan(Step(text=text, app="portal"))
+        fixed = autofix(plan, pack=PACK)
+        self.assertEqual([s.app for s in fixed.cases[0].steps], ["portal"])
+        self.assertEqual(fixed.cases[0].steps[0].text, text)
+        self.assertEqual(check_plan(fixed, pack=PACK), [])
+        self.assertEqual(check_plan(plan, pack=PACK), [])
+
+    def test_as_set_in_the_other_app_is_also_passing(self):
+        plan = _plan(Step(
+            text="Check the shipping cost on the portal as set in the CRM",
+            app="portal"))
+        fixed = autofix(plan, pack=PACK)
+        self.assertEqual(len(fixed.cases[0].steps), 1)
+        self.assertEqual(fixed.cases[0].steps[0].app, "portal")
+        self.assertIn("as set in the CRM", fixed.cases[0].steps[0].text)
+
+    def test_split_keeps_a_passing_reference_on_the_first_surface(self):
+        text = "Check the totals on portal and CRM as set in CRM"
+        fixed = autofix(_plan(Step(text=text, app="portal")), pack=PACK)
+        self.assertEqual([s.app for s in fixed.cases[0].steps], ["portal", "crm"])
+        self.assertIn("as set in CRM", fixed.cases[0].steps[0].text)
+        self.assertNotIn(" and CRM", fixed.cases[0].steps[0].text)
+        self.assertIn("CRM", fixed.cases[0].steps[1].text)
+
+
+class StepNumbering(unittest.TestCase):
+    def test_later_steps_shift_and_turns_use_new_numbers(self):
+        plan = _plan(
+            Step(text="Open the order on the portal", app="portal"),
+            Step(text="Check Declared Value and Shipment Protection on portal and CRM Detail",
+                 app="portal"),
+            Step(text="Return to the portal list", app="portal"),
+        )
+        fixed = autofix(plan, pack=PACK)
+        steps = fixed.cases[0].steps
+        self.assertEqual([s.app for s in steps], ["portal", "portal", "crm", "portal"])
+        self.assertEqual([app for app, _ in app_turns(fixed.cases[0])],
+                         ["portal", "crm", "portal"])
+        # Consecutive portal steps stay one turn; numbers are 1-based positions after the split.
+        self.assertEqual([idx for _, idx in app_turns(fixed.cases[0])],
+                         [[0, 1], [2], [3]])
+
+        calls = []
+
+        def tester(app, brief, state):
+            calls.append((app, [s["n"] for s in brief["steps"]], [s["text"] for s in brief["steps"]]))
+            return StepResult(case_id=brief["case_id"], app=app,
+                              steps_done=[s["n"] for s in brief["steps"]])
+
+        def judge(brief, actions, results, state):
+            return CaseResult(case_id=brief["case_id"], verdict="PASS",
+                              steps_done=[str(n) for r in results for n in r.steps_done])
+
+        tmp = tempfile.TemporaryDirectory()
+        try:
+            state = RunState(Path(tmp.name) / "run")
+            res = run_plan(fixed, state, {"portal": tester, "crm": tester}, judge)
+        finally:
+            tmp.cleanup()
+        self.assertEqual([c[0] for c in calls], ["portal", "crm", "portal"])
+        self.assertEqual(calls[0][1], [1, 2])
+        self.assertEqual(calls[1][1], [3])
+        self.assertEqual(calls[2][1], [4])
+        self.assertNotIn("crm", calls[0][2][1].lower())
+        self.assertIn("CRM", calls[1][2][0])
+        self.assertEqual(res["TC2"].steps_done, ["1", "2", "3", "4"])
+
+
+class ResumeAndCasesFile(unittest.TestCase):
+    def test_resume_splits_only_unstarted_cases(self):
+        mixed = Step(text="Check values on portal and CRM Detail", app="portal")
+        plan = TestPlan(task_id=1, cases=[
+            PlannedCase(id="TC1", title="already done", steps=[mixed], expected="ok"),
+            PlannedCase(id="TC2", title="not started", steps=[mixed], expected="ok"),
+        ])
+        tmp = tempfile.TemporaryDirectory()
+        try:
+            state = RunState(Path(tmp.name) / "run")
+            state.set_plan(plan)
+            state.set_result(CaseResult(case_id="TC1", verdict="PASS"))
+            done = {c.id for c in plan.cases if state.result(c.id)}
+            fixed = split_multi_app_steps(plan, PACK, skip_case_ids=done)
+            self.assertEqual([s.app for s in fixed.cases[0].steps], ["portal"])
+            self.assertEqual(fixed.cases[0].steps[0].text, mixed.text)
+            self.assertEqual([s.app for s in fixed.cases[1].steps], ["portal", "crm"])
+        finally:
+            tmp.cleanup()
+
+    def test_user_supplied_cases_file_plan_is_split(self):
+        # A cases file is planned then passed through autofix at the plan gate, same as this.
+        plan = _plan(Step(
+            text="Check Declared Value and Shipment Protection on portal and CRM Detail",
+            app="portal"), cid="A1")
+        fixed = autofix(plan, pack=PACK)
+        self.assertEqual([s.app for s in fixed.cases[0].steps], ["portal", "crm"])
+        self.assertFalse(any("names more than one app" in i for i in check_plan(fixed, pack=PACK)))
 
 
 class Tc2LikeTurns(unittest.TestCase):

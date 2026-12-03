@@ -64,7 +64,7 @@ def check_plan(plan: TestPlan, pack=None) -> list[str]:
     if pack is not None:
         for c in plan.cases:
             for i, s in enumerate(c.steps):
-                named = named_apps_in_text(s.text, pack)
+                named = actionable_apps_in_text(s.text, pack)
                 if len(named) > 1:
                     issues.append(
                         f"{c.id} step {i+1}: names more than one app ({', '.join(named)}); "
@@ -136,6 +136,22 @@ _PARENS = re.compile(r"\(([^)]+)\)")
 _CONJ = re.compile(r"(?i)^\s*(?:,|/|&|and|or|plus|then)\s+(?:(?:on|in|the)\s+)?$")
 _TRAIL = re.compile(r"\s+[A-Za-z][\w\-]*")
 _CONJ_WORD = re.compile(r"(?i)^(and|or|plus|then|on|in|the|with|vs|versus)$")
+# A mention is a passing reference (not a surface to visit) when it follows one of these.
+_REF_PREFIX = re.compile(
+    r"(?i)(?:as\s+(?:set|configured|shown|displayed|defined|recorded|"
+    r"saved|entered|listed|specified|written|provided)|"
+    r"according\s+to|copied\s+from|taken\s+from|pulled\s+from|"
+    r"same\s+as(?:\s+(?:in|on|the))*|like(?:\s+(?:in|on))?)\s+"
+    r"(?:(?:in|on|from|the)\s+)*$"
+)
+# Same phrases, but at the start of the leftover text so a trailing-word
+# swallow (meant for "CRM Detail") does not eat "as set in ...".
+_REF_START = re.compile(
+    r"(?i)\s*(?:as\s+(?:set|configured|shown|displayed|defined|recorded|"
+    r"saved|entered|listed|specified|written|provided)|"
+    r"according\s+to|copied\s+from|taken\s+from|pulled\s+from|"
+    r"same\s+as|like(?:\s+(?:in|on))?)\b"
+)
 
 
 def pack_apps(pack) -> dict:
@@ -211,6 +227,8 @@ def _mentions(text: str, pack) -> list[tuple[int, int, str, str]]:
             trail = _TRAIL.match(text, end)
             if not trail:
                 break
+            if _REF_START.match(text, end):
+                break
             word = trail.group(0).strip()
             if _CONJ_WORD.match(word) or lookup.get(word.lower()) or pat.match(text, trail.start()):
                 break
@@ -230,10 +248,31 @@ def _mentions(text: str, pack) -> list[tuple[int, int, str, str]]:
     return cleaned
 
 
+def _is_passing(text: str, start: int) -> bool:
+    """True when the mention at start is a reference such as 'as set in CRM', not a surface to visit."""
+    return bool(_REF_PREFIX.search(text[:start]))
+
+
 def named_apps_in_text(text: str, pack) -> list[str]:
     """Pack app keys mentioned in text, in the order they appear, each once."""
     out, seen = [], set()
     for _, _, app, _ in _mentions(text or "", pack):
+        if app not in seen:
+            seen.add(app)
+            out.append(app)
+    return out
+
+
+def actionable_apps_in_text(text: str, pack) -> list[str]:
+    """Pack app keys named as surfaces to visit, in order, each once.
+
+    Passing references such as 'as set in CRM' are ignored so a portal-only step
+    is not split just because it cites the other app.
+    """
+    out, seen = [], set()
+    for start, _, app, _ in _mentions(text or "", pack):
+        if _is_passing(text or "", start):
+            continue
         if app not in seen:
             seen.add(app)
             out.append(app)
@@ -263,20 +302,23 @@ def _tidy(text: str) -> str:
 
 
 def text_for_app(text: str, app: str, pack) -> str:
-    """Rewrite a mixed step so it only names this app, keeping the original wording where possible."""
+    """Rewrite a mixed step so it only names this app, keeping the original wording where possible.
+
+    Passing references to other apps (for example 'as set in CRM') are left in place.
+    """
     mentions = _mentions(text, pack)
     if not mentions:
         return text
     replacements = []
     for g in _groups(mentions, text):
         start, end = g[0][0], g[-1][1]
-        mine = next((s[3] for s in g if s[2] == app), None)
+        if not any(not _is_passing(text, s[0]) for s in g):
+            continue  # the whole group is a passing reference; keep it
+        mine = next((s[3] for s in g if s[2] == app and not _is_passing(text, s[0])), None)
         if mine is not None:
             replacements.append((start, end, mine))
         else:
             replacements.append((start, end, ""))
-    # Mentions of other apps that were not in a conjunction group are already
-    # covered (each is a singleton group and dropped above).
     out = text
     for start, end, piece in reversed(replacements):
         out = out[:start] + piece + out[end:]
@@ -284,20 +326,23 @@ def text_for_app(text: str, app: str, pack) -> str:
 
 
 def apps_for_step(step: Step, pack) -> list[str]:
-    """Apps this step should cover, in named order, with the step's own app included if it is a pack app."""
-    named = named_apps_in_text(step.text, pack)
-    key = step.app or "none"
-    if key in pack_apps(pack) and key not in named:
-        named = [key] + named
-    return named
+    """Apps this step should visit, in named order. Passing references do not count."""
+    return actionable_apps_in_text(step.text, pack)
 
 
-def split_multi_app_steps(plan: TestPlan, pack=None) -> TestPlan:
-    """Replace any step that names two or more pack apps with one step per app, in the order named."""
+def split_multi_app_steps(plan: TestPlan, pack=None, skip_case_ids=None) -> TestPlan:
+    """Replace any step that names two or more pack apps with one step per app, in the order named.
+
+    Cases in skip_case_ids are left unchanged (resume of a run that already has results
+    for those cases, so step numbers in the log and the report stay aligned).
+    """
     if pack is None or not pack_apps(pack):
         return plan
+    skip = set(skip_case_ids or ())
     plan = plan.model_copy(deep=True)
     for case in plan.cases:
+        if case.id in skip:
+            continue
         new_steps = []
         for step in case.steps:
             apps = apps_for_step(step, pack)

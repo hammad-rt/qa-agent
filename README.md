@@ -119,6 +119,13 @@ General rules: `core/core-testing-spec.md`. Project packs: `packs/<slug>/` (Savo
     .venv/bin/python -m agent_tester pack new|validate <slug>
     .venv/bin/python -m agent_tester cases runs/<run folder> [--post]
 
+## Settings
+Per-user settings live outside the repo in `~/.config/qa-agent/settings.json` (macOS: `~/Library/Application Support/qa-agent/`,
+`$XDG_CONFIG_HOME` honoured), written with 0600 permissions. Order: settings file > environment / `.env` > default, so an
+existing `.env` keeps working. Keys are grouped names (`redmine.url`, `jira.api_token`, `llm.model`, ...), each falling back
+to its old env name (`REDMINE_URL`, `JIRA_API_TOKEN`, `LLM_MODEL`, ...); the list is `agent_tester/user_settings.py`.
+Secrets are never shown back and are redacted like env secrets. `QA_AGENT_SETTINGS=<path>` uses another file; `=off` ignores it.
+
 ## Jira tasks
 A Jira key (`PROJ-123`) is read from Jira; a number stays on Redmine (`--tracker redmine|jira` forces one).
 The agent reads the issue, its subtasks, comments, attachments and acceptance criteria, plans the cases itself

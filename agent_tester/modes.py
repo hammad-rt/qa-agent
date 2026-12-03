@@ -29,6 +29,14 @@ def filter_plan(plan: TestPlan, cases: list[str]) -> TestPlan:
     return plan.model_copy(update={"cases": [c for c in plan.cases if c.id in keep]})
 
 
+def _task_key(task_id) -> str:
+    """Comparable task id: Redmine numbers as int text ("186160" == 186160), Jira keys as they are."""
+    try:
+        return str(int(task_id or 0))
+    except (TypeError, ValueError):
+        return str(task_id)
+
+
 def past_runs(runs_dir: Path, task_id: int) -> list[Path]:
     return sorted((p for p in runs_dir.glob(f"{task_id}-*") if (p / "state.json").exists()), reverse=True)
 
@@ -65,7 +73,7 @@ def draft_from(runs_dir: Path, run: str, task_id: int) -> tuple[TestPlan | None,
         return None, None, {}
     state = json.loads((d / "state.json").read_text())
     plan = state.get("plan")
-    if state.get("status") != "dry_run" or not plan or int(plan.get("task_id") or 0) != int(task_id):
+    if state.get("status") != "dry_run" or not plan or _task_key(plan.get("task_id")) != _task_key(task_id):
         return None, None, {}
     return TestPlan.model_validate(plan), d, state
 

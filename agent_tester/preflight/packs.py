@@ -45,14 +45,18 @@ def write_config(dest: Path, cfg: dict) -> None:
 def validate(pack: Pack, packs_dir: Path | None = None) -> list[str]:
     """Problems that would make the pack unsafe or unusable. Empty list = valid."""
     cfg, probs = pack.config, []
+    jira_keys = (cfg.get("jira") or {}).get("project_keys") or []
     for k in REQUIRED:
-        if k not in cfg:
+        if k not in cfg and not (k == "redmine" and jira_keys):       # a Jira-only pack needs no redmine block
             probs.append(f"missing key: {k}")
     if cfg.get("slug") != pack.root.name:
         probs.append(f"slug '{cfg.get('slug')}' does not match folder '{pack.root.name}'")
     ids = (cfg.get("redmine") or {}).get("project_ids") or []
-    if not ids:
+    if not ids and not jira_keys:
         probs.append("redmine.project_ids is empty, so no task will select this pack")
+    for k in jira_keys:
+        if not re.match(r"^[A-Z][A-Z0-9_]+$", str(k)):
+            probs.append(f"jira.project_keys: {k!r} is not a Jira project key like PROJ")
     raw = (pack.root / "pack.yaml").read_text()
     if _PASSWORDISH.search(raw):
         probs.append("pack.yaml looks like it contains a literal secret; use password_env names only")

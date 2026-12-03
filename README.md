@@ -119,6 +119,23 @@ General rules: `core/core-testing-spec.md`. Project packs: `packs/<slug>/` (Savo
     .venv/bin/python -m agent_tester pack new|validate <slug>
     .venv/bin/python -m agent_tester cases runs/<run folder> [--post]
 
+## Jira tasks
+A Jira key (`PROJ-123`) is read from Jira; a number stays on Redmine (`--tracker redmine|jira` forces one).
+The agent reads the issue, its subtasks, comments, attachments and acceptance criteria, plans the cases itself
+and keeps the results in the run folder, report and web UI. It never creates issues or test cases on Jira.
+
+    .venv/bin/python -m agent_tester test PROJ-123 [--dry-run]
+    .venv/bin/python -m agent_tester bugs runs/<PROJ-123 run folder>          # show the results comment
+    .venv/bin/python -m agent_tester bugs runs/<PROJ-123 run folder> --post   # send it: one comment, asks first
+
+- Pack: list the Jira project keys under `jira: {project_keys: [PROJ]}` in pack.yaml (a `redmine` block is then optional).
+- Cloud (`*.atlassian.net`): the official Atlassian Rovo MCP server with `JIRA_EMAIL` + `JIRA_API_TOKEN`. An org
+  admin must allow API-token auth (Atlassian Administration > Rovo > Rovo MCP server > Authentication). Token scopes:
+  `read:jira:agent-interface`, `search:jira:agent-interface`; add `write:jira:agent-interface` only to send results.
+  `JIRA_MODE=cloud-rest` uses REST v3 with the same email and token instead.
+- Server / Data Center (8.14+): REST v2 with `JIRA_PAT_TOKEN` (personal access token).
+- Sending results is off until `JIRA_ALLOW_POST=1`; each send still needs your approval and is made once per run.
+
 ## Tests (offline)
     .venv/bin/python -m unittest discover -s tests -t .
 

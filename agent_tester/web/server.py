@@ -18,6 +18,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlparse
 
+from ..preflight.tracker import task_of_run
+
 ROOT = Path(__file__).resolve().parents[2]
 RUNS = ROOT / "runs"
 SERVER_MTIME = Path(__file__).stat().st_mtime
@@ -298,7 +300,7 @@ def run_summary(d: Path) -> dict:
             counts[v] = counts.get(v, 0) + 1
     cps = st.get("checkpoints") or []
     live = _live(d)
-    return {"id": d.name, "task": plan.get("task_id") or d.name.split("-")[0], "env": plan.get("env"),
+    return {"id": d.name, "task": plan.get("task_id") or task_of_run(d.name), "env": plan.get("env"),
             "status": "running" if live else st.get("status", "unknown"), "cases": len(plan.get("cases") or []),
             "done": len(results), "counts": counts,
             "current": next((c.get("id") for c in plan.get("cases") or [] if c.get("id") not in results
@@ -480,7 +482,7 @@ class Handler(BaseHTTPRequestHandler):
                     d = self._run(str(b["rerun"]))
                     if not d:
                         return self._send(404, {"error": "no such run"})
-                    task = d.name.split("-")[0]
+                    task = task_of_run(d.name)
                     st = _read_json(d / "state.json", {}) or {}
                     args = ["rerun", task, "--from", str(d)]
                     if not st.get("plan"):          # cancelled before planning: start the same task again
@@ -502,7 +504,7 @@ class Handler(BaseHTTPRequestHandler):
                         env = (json.loads((d / "state.json").read_text()).get("plan") or {}).get("env") or env
                     except (OSError, ValueError):
                         pass
-                    args = ["test", d.name.split("-")[0], "--env", env, "--fresh-plan"]
+                    args = ["test", task_of_run(d.name), "--env", env, "--fresh-plan"]
                     if not _subtasks_of(d):
                         args.append("--no-subtasks")
                     if (d / "cases_file.md").exists():
@@ -515,7 +517,7 @@ class Handler(BaseHTTPRequestHandler):
                     plan = st.get("plan") or {}
                     if st.get("status") != "dry_run" or not plan.get("cases"):
                         return self._send(400, {"error": "this run has no plan-only draft to execute"})
-                    args = ["test", str(plan.get("task_id") or d.name.split("-")[0]), "--env", plan.get("env") or "staging",
+                    args = ["test", str(plan.get("task_id") or task_of_run(d.name)), "--env", plan.get("env") or "staging",
                             "--from-draft", d.name]
                     if not _subtasks_of(d):
                         args.append("--no-subtasks")

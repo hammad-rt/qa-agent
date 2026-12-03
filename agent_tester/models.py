@@ -2,9 +2,12 @@
 from __future__ import annotations
 
 from enum import Enum
-from typing import Literal
+from typing import Annotated, Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, StringConstraints
+
+# A task is a Redmine issue number or a Jira key like PROJ-123 (any other string is invalid).
+TaskRef = int | Annotated[str, StringConstraints(pattern=r"^[A-Z][A-Z0-9_]+-\d+$")]
 
 Verdict = Literal["PASS", "FAIL", "PARTIAL", "BLOCKED", "NOT VERIFIED", "SKIPPED", "AGENT INCOMPLETE"]
 
@@ -64,12 +67,12 @@ class PlannedCase(BaseModel):
     generated: bool = False           # written by the planner from the task text, not taken from a Test Cases task
     expected_source: str | None = None  # where the expected result comes from: 'description: "..."', 'comment 2: "..."', 'facts.md: "..."', 'user'
     open_question: str | None = None  # asked at the plan gate when the task does not say what should happen
-    source_task: int | None = None    # feature mode: the subtask this case came from
-    covers: list[int] = Field(default_factory=list)   # feature mode: every subtask this (deduplicated) case checks
+    source_task: TaskRef | None = None    # feature mode: the subtask this case came from (Jira: its key)
+    covers: list[TaskRef] = Field(default_factory=list)   # feature mode: every subtask this (deduplicated) case checks
 
 
 class TestPlan(BaseModel):
-    task_id: int
+    task_id: TaskRef                  # Redmine issue number, or a Jira key like PROJ-123
     env: Literal["staging", "preprod", "prod", "local"] = "staging"
     cases_source: Literal["task", "generated"] = "task"
     cases: list[PlannedCase] = Field(default_factory=list)

@@ -4,19 +4,25 @@ The scripted model yields the recorded (tool, args) calls in order. Observations
 the fixture's snapshots. TesterSession.before_tool / after_tool / _budget_check run for
 real, so the idle-read guard, explore nudge, and loop stop can be asserted offline.
 
-final_status() mirrors coordinator._run_case's current mapping of a stuck/limit_hit
-StepResult to AGENT INCOMPLETE. Later PRs will change that mapping; the TC3 fixture
-test pins the behaviour as it is today.
+final_status() calls the same mapping coordinator._run_case uses (blocked_turn_result /
+stopped_turn_result), so a later PR that changes the mapping changes the replay too.
+
+Adding a fixture: drop a scrubbed JSON file in tests/fixtures/loop_replay/ with "calls"
+(and optional "pages", "pack", "env", "apps", "expect"). fixture_paths() lists them, and
+check_expectations() asserts the "expect" block, so later PRs add cases without new code.
 """
 from __future__ import annotations
 
 import json
-import os
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 from types import SimpleNamespace
 
+from unittest import mock
+
 from ..agents.tester import TesterHardStop, TesterSession
+from ..coordinator import blocked_turn_result, stopped_turn_result
 from ..models import CaseResult, StepResult
 from ..preflight.pack_loader import load_pack
 from ..run_state import RunState
@@ -69,77 +75,77 @@ def brief_from_fixture(fix: dict) -> dict:
     }
 
 
-def final_status(sr: StepResult, expected: str = "") -> CaseResult:
-    """Map a tester StepResult the way coordinator._run_case does today.
-
-    A stuck or limit-hit turn becomes AGENT INCOMPLETE and never reaches the judge.
-    Kept here so the replay harness can assert that outcome without running a plan.
-    Later PRs (the done-gate) will change this mapping.
-    """
-    if (sr.notes or "").strip().upper().startswith("BLOCKED:"):
-        return CaseResult(case_id=sr.case_id, verdict="BLOCKED", expected=expected,
-                          values=dict(sr.values), evidence=list(sr.screenshots),
-                          note=f"{sr.app}: {sr.notes.strip()[8:].strip()}")
-    if sr.stuck or sr.limit_hit:
-        why = ("kept repeating the same action without progress" if getattr(sr, "loop", False)
-               else "hit the step/time limit" if sr.limit_hit else "got stuck")
-        return CaseResult(case_id=sr.case_id, verdict="AGENT INCOMPLETE", expected=expected,
-                          values=dict(sr.values), evidence=list(sr.screenshots),
-                          note=f"tester on {sr.app} {why}: {sr.notes}".strip())
-    return CaseResult(case_id=sr.case_id, verdict="AGENT INCOMPLETE", expected=expected,
-                      values=dict(sr.values), evidence=list(sr.screenshots),
-                      note=sr.notes or "tester stopped without a final status")
+def final_status(sr: StepResult, expected: str = "") -> CaseResult | None:
+    """The case result coordinator._run_case would give this single tester turn, using the
+    coordinator's own mapping. None means the turn ended normally and the judge would decide."""
+    results = [sr]
+    blocked = blocked_turn_result(sr.case_id, expected, sr.app, sr, results)
+    if blocked is not None:
+        return blocked
+    stopped = stopped_turn_result(sr.case_id, expected, sr.app, sr, results)
+    return stopped[0] if stopped is not None else None
 
 
 @dataclass
 class ReplayOutcome:
     session: TesterSession
-    result: CaseResult
+    result: CaseResult | None          # None: the turn finished and the real run would ask the judge
     model: ScriptedModel
     stopped_by_code: bool = False
     tool_results: list[dict] = field(default_factory=list)
 
 
-def make_session(brief: dict, run_dir: Path, *, app: str = "portal", pack=None,
-                 max_calls: int = 80, max_minutes: int = 15) -> TesterSession:
+def make_session(brief: dict, run_dir: Path, *, app: str = "portal", pack=None, env: str = "staging",
+                 apps: list[str] | None = None, max_calls: int = 80, max_minutes: int = 15) -> TesterSession:
     pack = pack or load_pack(_DEFAULT_PACK)
-    policy = from_pack(pack, "staging", auto=True)
+    policy = from_pack(pack, env, auto=True)
     if PLACEHOLDER_HOST not in policy.allow_hosts:
         policy.allow_hosts.append(PLACEHOLDER_HOST)
     state = RunState(run_dir)
     sess = TesterSession(app, brief, state, policy, Evidence(run_dir), max_calls, max_minutes,
-                         pack=pack, env="staging")
-    sess.app_urls = {app: PLACEHOLDER_ORIGIN, "portal": PLACEHOLDER_ORIGIN, "crm": PLACEHOLDER_ORIGIN}
+                         pack=pack, env=env)
+    sess.app_urls = {a: PLACEHOLDER_ORIGIN for a in {app, *(apps or [])}}
     return sess
+
+
+@contextmanager
+def _no_settle():
+    # Snapshots after a click would otherwise sleep the pack/default settle (4s). Patched only
+    # for the replay, so the rest of the test process keeps its own environment.
+    with mock.patch.dict("os.environ", {"TESTER_SETTLE_SECONDS": "0"}):
+        yield
 
 
 def replay(fix: dict, run_dir: Path, *, pack=None) -> ReplayOutcome:
     """Drive a real TesterSession with a ScriptedModel. No LLM and no browser."""
-    # Snapshots after a click would otherwise sleep the pack/default settle (4s).
-    os.environ.setdefault("TESTER_SETTLE_SECONDS", "0")
-    brief = brief_from_fixture(fix)
-    sess = make_session(brief, run_dir, app=fix.get("app") or "portal", pack=pack)
-    model = ScriptedModel(fix.get("calls") or [])
-    outcome = ReplayOutcome(session=sess, result=None, model=model)  # type: ignore[arg-type]
-    stopped = False
-    while True:
-        call = model.next_call()
-        if call is None:
-            break
-        name = call["tool"]
-        args = dict(call.get("args") or {})
-        tool = SimpleNamespace(name=name)
-        try:
-            held = sess.before_tool(tool, args, None)
-        except TesterHardStop:
-            stopped = True
-            break
-        if held is not None:
-            outcome.tool_results.append({"tool": name, "held": True, "result": held})
-            continue
-        obs = call.get("observation") or ""
-        after = sess.after_tool(tool, args, None, obs)
-        outcome.tool_results.append({"tool": name, "held": False, "result": after})
+    if pack is None and fix.get("pack"):
+        pack = load_pack(_DEFAULT_PACK.parent / fix["pack"])
+    app = fix.get("app") or "portal"
+    with _no_settle():
+        brief = brief_from_fixture(fix)
+        sess = make_session(brief, run_dir, app=app, pack=pack, env=fix.get("env") or "staging",
+                            apps=fix.get("apps"))
+        model = ScriptedModel(fix.get("calls") or [])
+        outcome = ReplayOutcome(session=sess, result=None, model=model)
+        stopped = False
+        while True:
+            call = model.next_call()
+            if call is None:
+                break
+            name = call["tool"]
+            args = dict(call.get("args") or {})
+            tool = SimpleNamespace(name=name)
+            try:
+                held = sess.before_tool(tool, args, None)
+            except TesterHardStop:
+                stopped = True
+                break
+            if held is not None:
+                outcome.tool_results.append({"tool": name, "held": True, "result": held})
+                continue
+            obs = call.get("observation") or ""
+            after = sess.after_tool(tool, args, None, obs)
+            outcome.tool_results.append({"tool": name, "held": False, "result": after})
     if not sess.finished and not sess.result.limit_hit:
         sess.result.stuck = True
         sess.result.notes = sess.result.notes or "tester stopped without calling finish()"
@@ -148,11 +154,49 @@ def replay(fix: dict, run_dir: Path, *, pack=None) -> ReplayOutcome:
     return outcome
 
 
-FIXTURE_185929_TC3 = Path(__file__).resolve().parents[2] / "tests/fixtures/loop_replay/185929_tc3.json"
+def check_expectations(out: ReplayOutcome, expect: dict) -> list[str]:
+    """Compare a replay against a fixture's "expect" block; returns the mismatches (empty = OK).
+    Keys: verdict (or null for "reaches the judge"), note_contains, limit_hit, loop, stuck,
+    finished, stopped_by_code, logged_tools (subset of action_log tools), min_held."""
+    bad: list[str] = []
+    sr = out.session.result
+    if "verdict" in expect:
+        got = out.result.verdict if out.result is not None else None
+        if got != expect["verdict"]:
+            bad.append(f"verdict {got!r} != {expect['verdict']!r}")
+    if "note_contains" in expect and expect["note_contains"] not in ((out.result.note if out.result else "") or ""):
+        bad.append(f"note lacks {expect['note_contains']!r}")
+    for flag in ("limit_hit", "loop", "stuck"):
+        if flag in expect and bool(getattr(sr, flag)) != bool(expect[flag]):
+            bad.append(f"{flag} is {getattr(sr, flag)!r}")
+    if "finished" in expect and bool(out.session.finished) != bool(expect["finished"]):
+        bad.append(f"finished is {out.session.finished!r}")
+    if "stopped_by_code" in expect and out.stopped_by_code != bool(expect["stopped_by_code"]):
+        bad.append(f"stopped_by_code is {out.stopped_by_code!r}")
+    logged = {a.get("tool") for a in out.session.state.data.get("action_log") or []}
+    for t in expect.get("logged_tools") or []:
+        if t not in logged:
+            bad.append(f"action_log has no {t!r}")
+    held = sum(1 for x in out.tool_results if x.get("held"))
+    if held < int(expect.get("min_held", 0)):
+        bad.append(f"only {held} held calls, expected >= {expect['min_held']}")
+    return bad
+
+
+FIXTURE_DIR = Path(__file__).resolve().parents[2] / "tests/fixtures/loop_replay"
+FIXTURE_185929_TC3 = FIXTURE_DIR / "185929_tc3.json"
+
+
+def fixture_paths(directory: Path | None = None) -> list[Path]:
+    """Every replay fixture, sorted, so new ones are picked up by the generic test."""
+    return sorted(Path(directory or FIXTURE_DIR).glob("*.json"))
 
 
 def replay_fixture(path: Path | None = None, run_dir: Path | None = None) -> ReplayOutcome:
+    """Replay one fixture file. Without run_dir the run folder is a temp dir removed afterwards."""
     import tempfile
     path = Path(path or FIXTURE_185929_TC3)
-    work = Path(run_dir or tempfile.mkdtemp(prefix="loop-replay-"))
-    return replay(load_fixture(path), work)
+    if run_dir is not None:
+        return replay(load_fixture(path), Path(run_dir))
+    with tempfile.TemporaryDirectory(prefix="loop-replay-") as d:
+        return replay(load_fixture(path), Path(d) / "run")

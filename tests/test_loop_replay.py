@@ -2,17 +2,18 @@
 from __future__ import annotations
 
 import json
-import os
+import re
 import tempfile
 import unittest
 from pathlib import Path
-
-os.environ["TESTER_SETTLE_SECONDS"] = "0"
+from unittest import mock
 
 from agent_tester.evals.loop_replay import (
     FIXTURE_185929_TC3,
     ScriptedModel,
+    check_expectations,
     final_status,
+    fixture_paths,
     load_fixture,
     replay,
     replay_fixture,
@@ -21,39 +22,69 @@ from agent_tester.models import StepResult
 
 FIXTURE = Path(__file__).resolve().parent / "fixtures/loop_replay/185929_tc3.json"
 
-# Identity that must never appear in the checked-in fixture (hosts, emails, order ids, secrets).
-_FORBIDDEN = (
-    "rolustech.com",
-    "savostore.com",
-    "savo.store",
-    "staging5",
-    "westeros",
-    "@",
-    "A1174",
-    "A1165",
-    "A1142",
-    "QA180966DEC1",
-    "1d017373-bc06-d70d-3834-6acf2b8e0fc4",
-    "Hammad",
-    "hammad",
-    "password",
-    "api_key",
-    "secret",
-)
+# Shapes of environment identity that must never appear in a checked-in fixture. Patterns only:
+# the real hosts, ids and names are never written into the repo, not even as a deny-list.
+_ALLOWED_HOSTS = {"portal.example.test", "crm.example.test", "example.test"}
+_URL_HOST = re.compile(r"https?://([^/\s\"'?#:]+)", re.I)
+_SCRUB_PATTERNS = {
+    "email": re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}"),
+    "uuid / record id": re.compile(r"\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b", re.I),
+    "order number": re.compile(r"\b[A-Z]{1,3}\d{3,}\b"),
+    "tracking number": re.compile(r"\b(?=[A-Z0-9]*\d)(?=[A-Z0-9]*[A-Z])[A-Z0-9]{10,}\b"),
+    "bare domain": re.compile(r"\b[a-z0-9-]+\.(?:com|net|org|io|store|co|ke|pk)\b", re.I),
+    "secret-ish key": re.compile(r"\"(?:password|passwd|api[_-]?key|token|secret)\"\s*:", re.I),
+}
+
+
+def scrub_problems(raw: str) -> list[str]:
+    bad = [f"host {h}" for h in _URL_HOST.findall(raw) if h.lower() not in _ALLOWED_HOSTS]
+    for what, rx in _SCRUB_PATTERNS.items():
+        bad += [f"{what}: {m.group(0)[:3]}..." for m in rx.finditer(raw)]
+    return bad
 
 
 class FixtureScrub(unittest.TestCase):
-    def test_fixture_has_no_environment_identity(self):
-        raw = FIXTURE.read_text()
-        for token in _FORBIDDEN:
-            self.assertNotIn(token, raw, f"fixture still contains {token!r}")
-        data = json.loads(raw)
+    def test_every_fixture_has_no_environment_identity(self):
+        paths = fixture_paths()
+        self.assertIn(FIXTURE_185929_TC3, paths)
+        for path in paths:
+            with self.subTest(fixture=path.name):
+                self.assertEqual(scrub_problems(path.read_text()), [])
+
+    def test_scrub_catches_identity_shapes(self):
+        for leak in ("https://shop.real-host.net/x", "a.b@c.org", "A1234",
+                     "1d017373-aaaa-bbbb-cccc-0123456789ab", '"password": "x"', "QA12345678XY"):
+            with self.subTest(leak=leak[:3]):
+                self.assertTrue(scrub_problems(leak))
+        self.assertEqual(scrub_problems("https://portal.example.test/home ORDER_1 TRACKING_1 RECORD_ID"), [])
+
+    def test_tc3_fixture_shape(self):
+        data = json.loads(FIXTURE.read_text())
         self.assertIn("ORDER_1", json.dumps(data["pages"]))
         self.assertIn("Edit Tracking Information", data["pages"]["edit"])
         self.assertNotIn("Remove", data["pages"]["edit"])  # the page had no remove control
         snaps = [c for c in data["calls"] if c["tool"] == "browser_snapshot"]
         # 1 home + 1 after opening the order + 1 after Edit + 8 idle + 8 after explore
         self.assertEqual(len(snaps), 19)
+
+
+class EveryFixture(unittest.TestCase):
+    """Generic: each fixture with an "expect" block replays to that outcome. New fixtures need no code."""
+
+    def test_fixtures_meet_their_expectations(self):
+        for path in fixture_paths():
+            fix = load_fixture(path)
+            if "expect" not in fix:
+                continue
+            with self.subTest(fixture=path.name), tempfile.TemporaryDirectory() as d:
+                out = replay(fix, Path(d) / "run")
+                self.assertEqual(check_expectations(out, fix["expect"]), [])
+
+    def test_replay_is_deterministic(self):
+        a, b = replay_fixture(FIXTURE), replay_fixture(FIXTURE)
+        self.assertEqual([(x["tool"], x["held"]) for x in a.tool_results],
+                         [(x["tool"], x["held"]) for x in b.tool_results])
+        self.assertEqual(a.result.model_dump(), b.result.model_dump())
 
 
 class ScriptedModelUnit(unittest.TestCase):
@@ -71,6 +102,33 @@ class ScriptedModelUnit(unittest.TestCase):
         self.assertEqual(r.verdict, "AGENT INCOMPLETE")
         self.assertIn("repeating the same action", r.note)
 
+    def test_final_status_uses_the_coordinator_mapping(self):
+        # Paused-for-redo and BLOCKED come from the coordinator helpers; a finished turn goes to the judge.
+        paused = StepResult(case_id="TC3", app="portal", stuck=True, notes="Paused for requested redo of TC3")
+        self.assertEqual(final_status(paused).verdict, "PARTIAL")
+        blocked = StepResult(case_id="TC3", app="portal", notes="BLOCKED: no remove control")
+        r = final_status(blocked)
+        self.assertEqual((r.verdict, r.note), ("BLOCKED", "portal: no remove control"))
+        self.assertIsNone(final_status(StepResult(case_id="TC3", app="portal", steps_done=[1])))
+
+    def test_final_status_matches_run_case(self):
+        # Run the real coordinator._run_case with a tester that returns the replayed StepResult.
+        from agent_tester import coordinator
+        from agent_tester.models import PlannedCase, Step, TestPlan
+        from agent_tester.run_state import RunState
+        out = replay_fixture(FIXTURE)
+        sr = out.session.result
+        fix = load_fixture(FIXTURE)
+        case = PlannedCase(id="TC3", title=fix["title"], expected=fix["expected"], area=fix["area"],
+                           steps=[Step(text=s["text"], app=s["app"]) for s in fix["steps"]])
+        plan = TestPlan(task_id=1, env="staging", cases=[case])
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(coordinator, "_learn_failure"):
+            state = RunState(Path(d) / "run")
+            got = coordinator._run_case(plan, case, state, {"portal": lambda app, brief, st: sr},
+                                        judge=None, max_retries=0)
+        want = final_status(sr, expected=fix["expected"])
+        self.assertEqual((got.verdict, got.note), (want.verdict, want.note))
+
 
 class Replay185929TC3(unittest.TestCase):
     """E2E stub: replay the scrubbed first TC3 attempt through a real TesterSession.
@@ -81,7 +139,6 @@ class Replay185929TC3(unittest.TestCase):
     """
 
     def test_idle_read_loop_stops_as_agent_incomplete(self):
-        self.assertEqual(FIXTURE.resolve(), FIXTURE_185929_TC3.resolve())
         with tempfile.TemporaryDirectory() as d:
             out = replay(load_fixture(FIXTURE), Path(d) / "run")
         sr, result = out.session.result, out.result

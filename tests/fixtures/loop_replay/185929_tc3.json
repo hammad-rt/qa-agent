@@ -173,5 +173,16 @@
       "args": {},
       "page": "edit"
     }
-  ]
+  ],
+  "expect": {
+    "verdict": "AGENT INCOMPLETE",
+    "note_contains": "repeating the same action without progress",
+    "limit_hit": true,
+    "loop": true,
+    "logged_tools": [
+      "explore",
+      "loop_detected"
+    ],
+    "min_held": 2
+  }
 }

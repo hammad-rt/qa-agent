@@ -67,6 +67,9 @@ Known ADK issue: MCP sessions historically could recreate per tool call and clos
 | `TESTER_MAX_TOKENS` | Tester reply budget (smaller to protect context) |
 | `TESTER_KEEP_PAGE_READS` | How many page reads stay in tester history |
 | `TESTER_MAX_PAGE_CHARS` | Truncate page text before it hits the model |
+| `TESTER_COMPACT` | `1` (default): above the threshold, older long notes/tool results are shortened in the request only (originals in `history_archive/`, readable with the `recall_history` tool); dropped page reads get a recallable stub. `0` = off, as before |
+| `TESTER_COMPACT_THRESHOLD_TOKENS` | `40000` (of the 65,536 window), estimated as characters / `TESTER_CHARS_PER_TOKEN` (3.5) |
+| `TESTER_KEEP_RECENT_EVENTS` | `12` newest messages are never shortened |
 | `TESTER_CASE_LEDGER` | `1` (default): a code-built case ledger (steps, values, notes, errors, evidence, current URL) is the last model message; `0` = off, as before |
 
 ## Upgrade / security notes

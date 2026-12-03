@@ -35,7 +35,7 @@ BLOCKED_BROWSER = {"browser_evaluate", "browser_run_code", "browser_install", "b
 FREE_TOOLS = {"browser_snapshot", "browser_take_screenshot", "browser_wait_for", "browser_find",
               "browser_console_messages", "browser_network_requests", "mark_step", "record_value", "evidence_name",
               "finish", "needs_manual_login", "recall_lessons", "propose_memory", "get_secret",
-              "note_behaviour", "lookup_docs", "browser_tabs"}
+              "note_behaviour", "lookup_docs", "browser_tabs", "recall_history"}
 # Real paste: clipboard + Ctrl+V when the browser allows it, else a paste event with the text (both run the
 # page's paste handler; typing does not). Reads the field back after the page reacts.
 PASTE_JS = r"""async (page) => {
@@ -759,8 +759,18 @@ class TesterSession:
                     s.result.screenshots.append(bn)
             return out
 
+        def recall_history(id: str = "", query: str = "", offset: int = 0) -> dict:
+            """Read back the full original of something shortened earlier in this case: a page read that was removed
+            or a long earlier message/result. Give the id from the shortened message (e.g. "p1a2b3c4d"), or
+            some words to search for. offset reads on when a long text says there is more."""
+            from .history_compact import recall
+            return recall(TesterSession._archive(s), id, query, offset)
+
         tools = [record_value, calculate, request_approval, check_repair_sql, mark_step, evidence_name, get_secret, finish, recall_lessons,
                  needs_manual_login, ask_user, note_behaviour, lookup_docs]
+        from . import history_compact as _HC
+        if _HC.enabled():
+            tools.append(recall_history)
         if s.toolset is not None:
             tools.append(paste_text)
             if not s.brief.get("discovery"):
@@ -1143,7 +1153,16 @@ class TesterSession:
         """Keep the model's history small: only the last KEEP_PAGE_READS browser results stay whole; older ones
         are replaced by a one-line placeholder (the tester can take a new snapshot)."""
         contents = getattr(llm_request, "contents", None)
-        prune_history(contents or [], KEEP_PAGE_READS)
+        from . import history_compact as HC
+        if HC.enabled() and contents is not None:
+            try:
+                HC.prune_pages(contents, KEEP_PAGE_READS, TesterSession._archive(self))   # same drop, but recallable
+            except Exception:  # noqa: BLE001
+                log.warning("saving dropped page reads failed; dropping them plainly", exc_info=True)
+                prune_history(contents or [], KEEP_PAGE_READS)
+        else:
+            prune_history(contents or [], KEEP_PAGE_READS)
+        event = TesterSession._compact(self, llm_request, contents)
         note = TesterSession._new_guidance(self)
         if note:                                     # the user's note reaches the model at its very next thought
             self._guidance_notes = getattr(self, "_guidance_notes", []) + [note]
@@ -1151,6 +1170,8 @@ class TesterSession:
                                   plan_step=self.current_step, outcome="user guidance delivered")
             self.state.checkpoint(f"{self.case_id} ({self.app}): guidance from the user delivered to the agent")
         ledger = TesterSession._add_ledger(self, contents)
+        if event:
+            TesterSession._announce_compaction(self, llm_request, event, ledger)
         notes = getattr(self, "_guidance_notes", [])
         if notes and contents is not None:           # ADK rebuilds the request each call: keep the notes in view
             from google.genai import types as _gt
@@ -1160,6 +1181,57 @@ class TesterSession:
             _append_tail(contents, ledger)
         return None
 
+    def _archive(self):
+        from .history_compact import Archive
+        a = getattr(self, "_archive_obj", None)
+        if a is None:
+            a = self._archive_obj = Archive(self.state.dir, getattr(self, "case_id", ""))
+        return a
+
+    def _compact(self, llm_request, contents) -> dict | None:
+        """Above the token threshold, shorten older long notes and tool results (originals saved, recall_history
+        reads them back). Once crossed, older messages stay shortened. Returns an event to announce, or None."""
+        from . import history_compact as HC
+        if contents is None or not HC.enabled():
+            return None
+        try:
+            guess = len(getattr(self, "_ledger_text", "") or "")
+            est = HC.estimate_tokens(llm_request, guess)
+            if not getattr(self, "_compact_engaged", False):
+                if est < HC.threshold_tokens():
+                    return None
+                self._compact_engaged = True
+            done = HC.compact(contents, TesterSession._archive(self), HC.keep_recent())
+            seen = getattr(self, "_compacted_ids", None)
+            if seen is None:
+                seen = self._compacted_ids = set()
+            new = [d for d in done if d["id"] not in seen]
+            seen.update(d["id"] for d in done)
+            if not new:
+                return None
+            return {"tokens_before": est, "threshold": HC.threshold_tokens(), "items": new}
+        except Exception:  # noqa: BLE001
+            log.warning("context compaction skipped", exc_info=True)
+            return None
+
+    def _announce_compaction(self, llm_request, event: dict, ledger: str | None) -> None:
+        """Record the compaction (checkpoint + state + a trace line for the live view) with the summary used."""
+        from . import case_ledger as CL
+        from . import history_compact as HC
+        try:
+            event.update({"case_id": getattr(self, "case_id", ""), "app": getattr(self, "app", ""),
+                          "tokens_after": HC.estimate_tokens(llm_request, len(ledger or "")),
+                          "prompt": ledger or "", "stub_example": event["items"][0].get("stub", "")})
+            data = getattr(self.state, "data", None)
+            if isinstance(data, dict):
+                data.setdefault("compactions", []).append({k: v for k, v in event.items()})
+            self.state.checkpoint(f"{event['case_id']} ({event['app']}): context compacted, {len(event['items'])} older "
+                                  f"message(s) shortened (~{event['tokens_before']} -> ~{event['tokens_after']} tokens); "
+                                  "originals kept, recall_history reads them back")
+            CL.trace_event(self.state, {"author": "compaction", "compaction": event})
+        except Exception:  # noqa: BLE001
+            log.warning("compaction event not recorded", exc_info=True)
+
     def _add_ledger(self, contents) -> str | None:
         """The case ledger text, to go in the last message (after the history, so the static prefix is unchanged).
         Never lets a ledger problem break the run."""
@@ -1167,11 +1239,17 @@ class TesterSession:
         if contents is None or not CL.enabled():
             return None
         try:
+            from . import history_compact as HC
+            rec = []
+            if HC.enabled():
+                rec = [{k: r[k] for k in ("id", "name", "chars")} for r in TesterSession._archive(self).rows()
+                       if r.get("kind") != "page"]
             led = CL.build(self.state, getattr(self, "case_id", ""), getattr(self, "brief", None),
-                           getattr(self, "result", None), getattr(self, "page_url", ""))
+                           getattr(self, "result", None), getattr(self, "page_url", ""), rec)
             if not CL.has_content(led):
                 return None
             text = CL.render(led, tuple(getattr(self, "keep_emails", ()) or ()))
+            self._ledger_text = text
             d = CL.digest(text)
             if d != getattr(self, "_ledger_digest", None):      # tell the live web view only when it changed
                 self._ledger_digest = d

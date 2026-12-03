@@ -274,11 +274,13 @@ def run_plan(plan: TestPlan, state: RunState, *args, **kwargs) -> dict[str, Case
         pass
     from .logsetup import RunErrors
     from . import prompt_channel
+    prompt_channel.clear_files(state.dir)       # leftovers of a crashed earlier process
     prompt_channel.set_run_dir(state.dir)       # prompts of this run also reach the web UI as cards
     try:
         with RunErrors(state.dir):
             return _run_plan(plan, state, *args, **kwargs)
     finally:
+        prompt_channel.clear_files(state.dir)       # no question or typed answer (maybe a password) outlives the run
         prompt_channel.set_run_dir(None)
         try:
             if pidf.read_text().strip() == str(os.getpid()):

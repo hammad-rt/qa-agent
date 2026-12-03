@@ -25,6 +25,25 @@ PROMPT_FILE = "prompt.json"
 ANSWER_FILE = "prompt_answer.json"
 POLL = 0.2                      # seconds between checks of the console and the answer file
 INTERRUPTED = "interrupted_by_guidance"
+MAX_WAIT = float(os.environ.get("QA_PROMPT_WAIT_S") or 1800)   # one question never holds a case longer than this
+
+
+def prompt_wait_limit() -> float:
+    try:
+        return float(os.environ.get("QA_PROMPT_WAIT_S") or MAX_WAIT)
+    except ValueError:
+        return MAX_WAIT
+
+
+def clear_files(d) -> None:
+    """Remove the question and any unread answer (a typed password may be in it). Called when a run ends."""
+    if not d:
+        return
+    for name in (PROMPT_FILE, ANSWER_FILE):
+        try:
+            (Path(d) / name).unlink()
+        except OSError:
+            pass
 
 _run_dir: Path | None = None
 _stdin_buf = b""             # console bytes read but not yet used as an answer
@@ -209,17 +228,28 @@ def ask_blocking(prompt: str, secret: bool = False, cancel: threading.Event | No
             withdraw(d, pid)
 
 
-async def ask_async(prompt: str, secret: bool = False, guidance=None, poll: float = 0.5, ask_fn=None) -> str | dict:
+async def ask_async(prompt: str, secret: bool = False, guidance=None, poll: float = 0.5, ask_fn=None,
+                    timeout: float | None = None) -> str | dict:
     """Await an answer without blocking the event loop. `guidance` is an optional callable returning a new note
     (or None); when a note arrives first the wait is dropped and {"status": "interrupted_by_guidance",
-    "guidance": note} is returned instead of the answer. Stop (CancelledError) is a separate path."""
+    "guidance": note} is returned instead of the answer. Stop (CancelledError) is a separate path. After `timeout`
+    seconds (default QA_PROMPT_WAIT_S, 30 min) nobody answered: the question is withdrawn and "" is returned,
+    the same as pressing Enter, so a case cannot wait for ever."""
+    limit = prompt_wait_limit() if timeout is None else timeout
     cancel = threading.Event()
     fn = ask_fn or ask_blocking
     answer = asyncio.ensure_future(asyncio.to_thread(fn, prompt, secret, cancel))
     watcher = asyncio.ensure_future(_watch(guidance, poll)) if guidance else None
     try:
         waiting = {answer} | ({watcher} if watcher else set())
-        done, _ = await asyncio.wait(waiting, return_when=asyncio.FIRST_COMPLETED)
+        done, _ = await asyncio.wait(waiting, return_when=asyncio.FIRST_COMPLETED, timeout=limit or None)
+        if not done:                       # nobody answered in time
+            cancel.set()
+            try:
+                await answer
+            except (InterruptedError, EOFError):
+                pass
+            return ""
         if answer in done:
             return answer.result()
         note = watcher.result()

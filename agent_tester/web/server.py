@@ -481,6 +481,8 @@ class Handler(BaseHTTPRequestHandler):
                     if why:
                         return self._send(403, {"error": why})
                     from .. import prompt_channel
+                    if urlparse("//" + (self.headers.get("Host") or "")).hostname not in ("127.0.0.1", "localhost", "::1"):
+                        return self._send(403, {"error": "answers are accepted from this computer only"})
                     if not _cli_on(d) or not prompt_channel.submit_answer(d, str(b.get("id", "")), str(b.get("text", ""))):
                         return self._send(409, {"error": "that question is no longer waiting (answered elsewhere or withdrawn)"})
                     return self._send(200, {"ok": True})

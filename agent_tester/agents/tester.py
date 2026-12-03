@@ -1421,8 +1421,13 @@ class TesterSession:
         call = adk_caller(self.toolset, tool_context) if self.toolset is not None else None
         if call is None:
             return None
-        out = await sliced_wait(secs, lambda step: call("browser_wait_for", {"time": step}),
-                                guidance=lambda: TesterSession._guidance_now(self), slice_s=WAIT_SLICE)
+        try:
+            out = await sliced_wait(secs, lambda step: call("browser_wait_for", {"time": step}),
+                                    guidance=lambda: TesterSession._guidance_now(self), slice_s=WAIT_SLICE)
+        except asyncio.CancelledError:
+            raise
+        except Exception as e:  # noqa: BLE001  a failed slice is a tool error for the model, not a crashed turn
+            return {"error": f"browser_wait_for failed: {str(e)[:300]}"}
         self.state.log_action(case_id=self.case_id, app=self.app, tool="browser_wait_for", args=_safe_args(args),
                               plan_step=self.current_step, outcome=out["status"])
         return out

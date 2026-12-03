@@ -142,6 +142,27 @@ class ChannelFiles(Base):
         self.assertEqual(list(self.dir.iterdir()), [])
 
 
+class AuditFixes(Base):
+    def test_unanswered_question_times_out_like_enter(self):
+        t0 = time.time()
+        got = asyncio.run(
+            pc.ask_async("q? ", ask_fn=lambda p, s, c: auto.ask_line(p, s, cancel=c), timeout=0.3))
+        self.assertEqual(got, "")
+        self.assertLess(time.time() - t0, 3)
+        self.assertIsNone(pc.pending(self.dir))                  # the card is withdrawn
+
+    def test_clear_files_removes_question_and_unread_answer(self):
+        pid = pc.announce(self.dir, "pw?", True)
+        self.assertTrue(pc.submit_answer(self.dir, pid, "s3cret"))
+        pc.clear_files(self.dir)
+        self.assertEqual(list(self.dir.iterdir()), [])
+
+    def test_answer_file_is_private(self):
+        pid = pc.announce(self.dir, "pw?", True)
+        pc.submit_answer(self.dir, pid, "s3cret")
+        self.assertEqual((self.dir / pc.ANSWER_FILE).stat().st_mode & 0o777, 0o600)
+
+
 class OffTheEventLoop(Base):
     def test_waiting_for_an_answer_does_not_block_the_loop(self):
         ticks = []

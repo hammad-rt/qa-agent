@@ -347,9 +347,10 @@ function drawBlocks(){const box=$('#events');const open=new Set([...box.querySel
 // A run started in a terminal waits on a question: show it as a card here too (console or this card, first answer wins).
 function cliPrompt(p){const box=$('#askBox');if(job&&job.running&&job.waiting)return;
  if(!p){if((box.dataset.p||'').startsWith('cli:')){box.innerHTML='';box.dataset.p=''}return}
- const key='cli:'+p.id;if(box.dataset.p===key)return;box.dataset.p=key;
+ const key='cli:'+p.id;if(box.dataset.p===key||answeredCli===p.id)return;box.dataset.p=key;
  box.innerHTML=`<div class="ask"><span style="flex:0 1 50%;white-space:pre-wrap">${esc(p.prompt)}</span><input id="ans" type="${p.secret?'password':'text'}" autocomplete="off" placeholder="Type an answer here or in the terminal" onkeydown="if(event.key=='Enter')answerCli('${esc(p.id)}')"><button class="pri" onclick="answerCli('${esc(p.id)}')">Send</button></div>`}
-async function answerCli(id){const i=$('#ans');try{await api(`/api/runs/${cur}/answer`,{id,text:i?i.value:''})}catch(e){alert(e.message||e)}$('#askBox').innerHTML='';$('#askBox').dataset.p='';refresh()}
+let answeredCli='';
+async function answerCli(id){const i=$('#ans');try{await api(`/api/runs/${cur}/answer`,{id,text:i?i.value:''});answeredCli=id}catch(e){alert(e.message||e)}$('#askBox').innerHTML='';$('#askBox').dataset.p='';refresh()}
 async function refresh(){if(!cur)return;let d;
  try{d=await api(`/api/runs/${cur}`)}catch(e){return}
  cliPrompt(d.prompt);lastPlan=d.plan;picked=(d.mode||{}).cases||null;lastResults=d.results||{};

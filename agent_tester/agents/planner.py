@@ -103,11 +103,11 @@ async def plan_task(settings: Settings, pack, task_text: str, task_id: int, env:
         review = await run_json(reviewer, plan.model_dump_json(indent=1), settings, label="reviewer",
                                 raw_dir=raw_dir, trace_path=trace_path)
         from ..plan_checks import autofix, check_plan
-        plan = autofix(plan, preapprovable)
+        plan = autofix(plan, preapprovable, pack=pack)
         from ..casegen import add_repair_case  # SuiteCRM/SugarCRM projects always start with QRR
         if repair:                             # feature mode adds it once for the merged plan instead
             plan = add_repair_case(plan, pack)
-        fixed_issues = [i for i in check_plan(plan) if not i.startswith("requirement ")]
+        fixed_issues = [i for i in check_plan(plan, pack=pack) if not i.startswith("requirement ")]
         problems = ([] if review.get("ok") else list(review.get("problems", []))) + fixed_issues
         if not problems:
             return plan

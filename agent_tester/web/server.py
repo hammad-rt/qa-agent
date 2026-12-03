@@ -330,11 +330,11 @@ def run_detail(d: Path) -> dict:
     progress = (d / "progress.log").read_text() if (d / "progress.log").exists() else ""
     reports = [f.name for f in d.iterdir() if f.name.startswith(("report", "bug")) or f.suffix == ".md"]
     return {"summary": run_summary(d), "plan": st.get("plan"), "results": st.get("results"),
+            "preflight": st.get("preflight"),
             "values": st.get("values"), "checkpoints": st.get("checkpoints"), "ledger": st.get("ledger"),
             "compactions": st.get("compactions") or [], "case_ledgers": st.get("case_ledgers") or {},
             "action_log": (st.get("action_log") or [])[-400:], "shots": shots, "progress": progress,
-            "reports": sorted(reports), "model": st.get("model"), "mode": st.get("mode"),
-            "preflight": st.get("preflight")}
+            "reports": sorted(reports), "model": st.get("model"), "mode": st.get("mode")}
 
 
 def trace_lines(d: Path, since: int) -> dict:

@@ -344,9 +344,16 @@ function drawBlocks(){const box=$('#events');const open=new Set([...box.querySel
    return `<details class="blk" data-id="${esc(b.id)}" ${o?'open':''}><summary><b>${esc(b.id)}</b> <span>${esc(b.title||caseTitle(b.id))}</span> ${v?vpill(v):(isLast&&!b.closed&&b.id!='plan'?'<span class="pill running">in progress</span>':'')}</summary><div class="body">${b.html}${ledgerHtml(b)}${jr}</div></details>`}).join('')||'<div class="empty">No steps yet.</div>');
   box.querySelectorAll('details.keep').forEach(d=>{if(open.has(d.dataset.id))d.open=true});
   {const p=$('#live');if($('#follow').checked&&p._stick!==false)p.scrollTop=p.scrollHeight}}
+// A run started in a terminal waits on a question: show it as a card here too (console or this card, first answer wins).
+function cliPrompt(p){const box=$('#askBox');if(job&&job.running&&job.waiting)return;
+ if(!p){if((box.dataset.p||'').startsWith('cli:')){box.innerHTML='';box.dataset.p=''}return}
+ const key='cli:'+p.id;if(box.dataset.p===key||answeredCli===p.id)return;box.dataset.p=key;
+ box.innerHTML=`<div class="ask"><span style="flex:0 1 50%;white-space:pre-wrap">${esc(p.prompt)}</span><input id="ans" type="${p.secret?'password':'text'}" autocomplete="off" placeholder="Type an answer here or in the terminal" onkeydown="if(event.key=='Enter')answerCli('${esc(p.id)}')"><button class="pri" onclick="answerCli('${esc(p.id)}')">Send</button></div>`}
+let answeredCli='';
+async function answerCli(id){const i=$('#ans');try{await api(`/api/runs/${cur}/answer`,{id,text:i?i.value:''});answeredCli=id}catch(e){alert(e.message||e)}$('#askBox').innerHTML='';$('#askBox').dataset.p='';refresh()}
 async function refresh(){if(!cur)return;let d;
  try{d=await api(`/api/runs/${cur}`)}catch(e){return}
- lastPlan=d.plan;picked=(d.mode||{}).cases||null;lastResults=d.results||{};
+ cliPrompt(d.prompt);lastPlan=d.plan;picked=(d.mode||{}).cases||null;lastResults=d.results||{};
  try{const s=d.summary;curLive=s.status=='running';guideShow();setHTML('#title',`#${esc(s.task)} on ${esc(s.env||'')} <span class="pill ${s.status}">${esc(stLabel(s.status))}</span>`);
   setHTML('#sub',`${progress(s.counts,s.cases)}<div class="stats"><span class="stat"><b>${s.done}/${s.cases}</b>cases done</span>${pills(s.counts)}<span class="mute">${esc(s.last||'')}</span></div>${caseStrip(d.plan,lastResults,s.status)}`);$('#resumeBtn').style.display=(s.status=='paused'&&!(job&&job.running))?'':'none';$('#execBtn').style.display=(s.status=='dry_run'&&s.cases&&!(job&&job.running))?'':'none';$('#rerunBtns').style.display=(s.status!='running'&&!(job&&job.running))?'':'none';{const hp=!!((d.plan||{}).cases||[]).length;$('#rerunAll').innerHTML=ic('redo')+(hp?'Rerun all':'Start again');$('#rerunAll').dataset.mode=hp?'':'start';$('#rerunAll').style.display=s.status=='dry_run'?'none':'';$('#rerunAll').title=hp?'Run every case again from the start, same plan':'This run stopped before it had a plan: start the same task again';$('#rerunFailed').style.display=hp&&s.done?'':'none';$('#jiraSendBtn').style.display=(s.can_send_jira&&!(job&&job.running))?'':'none'}}catch(e){console.error(e)}
  const key=JSON.stringify(d);if(key!==lastDetail){lastDetail=key;try{render(d)}catch(e){console.error('render',e)}}

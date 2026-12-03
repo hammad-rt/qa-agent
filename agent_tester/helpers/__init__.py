@@ -213,6 +213,7 @@ class HelperContext:
     state: object = None
     policy: object = None
     shot_prefix: str = ""
+    ask: object = None       # async (prompt, secret=False) -> answer | {"status": "interrupted_by_guidance", ...}
 
     def url(self, path: str = "") -> str:
         base = self.pack.url(self.app, self.env) or ""
@@ -326,7 +327,8 @@ async def run_form(browser, ctx, params: dict) -> dict:
     await browser.click(cfg["submit_label"])
     page = await browser.snapshot()
     ok = (cfg.get("success_text", "").lower() in page.lower()) if cfg.get("success_text") else None
-    shot = await browser.screenshot(f"{ctx.shot_prefix}{ctx.case_id}-{cfg.get('name', 'form')}.png")
+    from agent_tester.tools.screenshots import free_name
+    shot = await browser.screenshot(free_name(ctx.shot_prefix, f"{ctx.case_id}-{cfg.get('name', 'form')}"))
     values = read_labelled_values(page, cfg.get("read_labels") or [])
     if ok is not None:
         values["success_message_seen"] = "yes" if ok else "no"

@@ -1,7 +1,6 @@
 """Log in through a username/password form. The password is read from the env var named in pack.yaml and
 typed by code; it never goes back to the model, the action log or the report."""
 import asyncio
-import getpass
 import sys
 import json
 import os
@@ -112,13 +111,23 @@ async def run(browser, ctx, account: str, path: str = ""):
         return await _attempt(browser, ctx, account, path)
     except LoginRejected as e:
         env_name = ctx.account(account).get("password_env")
-        from agent_tester.auto import web_mode, secret_input
-        if not (env_name and sys.stdin and (sys.stdin.isatty() or web_mode())):
+        from agent_tester import prompt_channel
+        from agent_tester.auto import web_mode, ask_line_async
+        has_console = bool(sys.stdin and sys.stdin.isatty())
+        if not (env_name and (has_console or web_mode() or prompt_channel.run_dir() is not None)):
             raise
-        # Ask the person for the password again (masked) and retry once before giving up.
+        # Ask the person for the password again (masked) and retry once before giving up. The wait is off the
+        # event loop (MCP and guidance keep running), answerable from the console or the web card, and the case
+        # clock is paused by the session's `ask`.
         print(f"\n{e}\nThe saved password may be wrong.")
-        pw = secret_input(f"Re-enter the password for {ctx.account(account)['username']} ({env_name}), "
-                             "or press Enter to skip: ")
+        question = (f"Re-enter the password for {ctx.account(account)['username']} ({env_name}), "
+                    "or press Enter to skip: ")
+        ask = getattr(ctx, "ask", None)
+        pw = await (ask(question, True) if ask else ask_line_async(question, True))
+        if isinstance(pw, dict):                  # a guidance note ended the wait: nothing was typed
+            return {"status": pw.get("status"), "guidance": pw.get("guidance"),
+                    "notes": "The password prompt was withdrawn because new guidance arrived. Follow it, then "
+                             "call login_form again if it still fits."}
         if not pw:
             raise
         from agent_tester.config import write_env_secret
@@ -185,7 +194,8 @@ async def _attempt(browser, ctx, account: str, path: str = ""):
     markers = acc.get("role_markers", [])
     still_on_form = bool(after.get("has_password"))
     role_ok = all(m.lower() in page.lower() for m in markers)
-    shot = await browser.screenshot(f"{ctx.shot_prefix}login-{ctx.app}-{account}.png")
+    from agent_tester.tools.screenshots import free_name
+    shot = await browser.screenshot(free_name(ctx.shot_prefix, f"login-{ctx.app}-{account}", always_number=True))
     used = f"{_fdesc(form['user'])} / {_fdesc(form['password'])} / submit {_fdesc(sub) if sub else 'Enter'}"
     if still_on_form:
         seen = (f"the page says: {after['error']}" if after.get("error")

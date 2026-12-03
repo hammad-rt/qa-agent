@@ -329,6 +329,36 @@ def _run_plan(plan: TestPlan, state: RunState, testers: dict[str, Tester], judge
     return {cid: state.result(cid) for cid in execution_order(plan)}
 
 
+def blocked_turn_result(case_id: str, expected: str, app: str, sr: StepResult,
+                        results: list[StepResult]) -> CaseResult | None:
+    """A tester turn whose notes start "BLOCKED:" ends the case as BLOCKED. ``results`` already holds ``sr``.
+    Shared with evals/loop_replay so the replay harness asserts the real mapping, not a copy."""
+    if not (sr.notes or "").strip().upper().startswith("BLOCKED:"):
+        return None
+    return CaseResult(case_id=case_id, verdict="BLOCKED", expected=expected,
+                      values={k: v for r in results for k, v in r.values.items()},
+                      evidence=[s for r in results for s in r.screenshots],
+                      note=f"{app}: {sr.notes.strip()[8:].strip()}")
+
+
+def stopped_turn_result(case_id: str, expected: str, app: str, sr: StepResult,
+                        results: list[StepResult]) -> tuple[CaseResult, str] | None:
+    """Map a stuck or limit-hit tester turn to its case result, or None when the turn ended normally
+    (then the judge decides). Returns (result, why); ``why`` is empty when nothing should be learned
+    (a pause for a requested redo). Shared with evals/loop_replay."""
+    if not (sr.stuck or sr.limit_hit):
+        return None
+    values = {k: v for r in results for k, v in r.values.items()}
+    evidence = [s for r in results for s in r.screenshots]
+    if "paused for requested redo" in (sr.notes or "").lower():
+        return CaseResult(case_id=case_id, verdict="PARTIAL", expected=expected, values=values,
+                          evidence=evidence, note=(sr.notes or "").strip()), ""
+    why = ("kept repeating the same action without progress" if getattr(sr, "loop", False)
+           else "hit the step/time limit" if sr.limit_hit else "got stuck")
+    return CaseResult(case_id=case_id, verdict="AGENT INCOMPLETE", expected=expected, values=values,
+                      evidence=evidence, note=f"tester on {app} {why}: {sr.notes}".strip()), why
+
+
 def _run_case(plan, case, state, testers, judge, max_retries, manual_login=None,
               manual_login_apps=None, memory=None) -> CaseResult:
     if case.skip_reason:
@@ -428,28 +458,17 @@ def _run_case(plan, case, state, testers, judge, max_retries, manual_login=None,
         results.append(sr)
         if sr.steps_done and not (sr.stuck or sr.limit_hit or sr.needs_login):
             _learn_route(case, app, state, log_mark)
-        if (sr.notes or "").strip().upper().startswith("BLOCKED:"):
-            note = f"{app}: {sr.notes.strip()[8:].strip()}"
-            result = CaseResult(case_id=case.id, verdict="BLOCKED", expected=case.expected,
-                                values={k: v for r in results for k, v in r.values.items()},
-                                evidence=[s for r in results for s in r.screenshots], note=note)
+        result = blocked_turn_result(case.id, case.expected, app, sr, results)
+        if result is not None:
             _learn_failure(case, app, state, log_mark, "blocked", sr.notes or "")
             return result
         for k, v in sr.values.items():
             state.values.setdefault(k, {"value": v, "source": f"{case.id}/{app}"})
-        if sr.stuck or sr.limit_hit:
-            if "paused for requested redo" in (sr.notes or "").lower():
-                note = (sr.notes or "").strip()
-                return CaseResult(case_id=case.id, verdict="PARTIAL", expected=case.expected,
-                                  values={k: v for r in results for k, v in r.values.items()},
-                                  evidence=[s for r in results for s in r.screenshots], note=note)
-            why = ("kept repeating the same action without progress" if getattr(sr, "loop", False)
-                   else "hit the step/time limit" if sr.limit_hit else "got stuck")
-            note = f"tester on {app} {why}: {sr.notes}".strip()
-            result = CaseResult(case_id=case.id, verdict="AGENT INCOMPLETE", expected=case.expected,
-                                values={k: v for r in results for k, v in r.values.items()},
-                                evidence=[s for r in results for s in r.screenshots], note=note)
-            _learn_failure(case, app, state, log_mark, why, sr.notes or "")
+        stopped = stopped_turn_result(case.id, case.expected, app, sr, results)
+        if stopped is not None:
+            result, why = stopped
+            if why:
+                _learn_failure(case, app, state, log_mark, why, sr.notes or "")
             return result
     full_brief = brief_for(plan, case, list(range(len(case.steps))), state)
     try:

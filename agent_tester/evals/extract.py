@@ -8,8 +8,8 @@ from pathlib import Path
 
 from ..redact import redact
 
-VERDICTS = ["AGENT INCOMPLETE", "NOT VERIFIED", "PARTIAL", "BLOCKED", "SKIPPED", "PASS", "FAIL"]
-_HEAD = re.compile(r"^\s*([A-Z]{1,2}\d{1,3}|Master)\s+-\s+(.+?)\s{2,}(PASS|FAIL|PARTIAL|BLOCKED|NOT VERIFIED|SKIPPED)\b(.*)$")
+VERDICTS = ["AGENT INCOMPLETE", "NOT VERIFIED (cache)", "NOT VERIFIED", "PARTIAL", "BLOCKED", "SKIPPED", "PASS", "FAIL"]
+_HEAD = re.compile(r"^\s*([A-Z]{1,2}\d{1,3}|Master)\s+-\s+(.+?)\s{2,}(PASS|FAIL|PARTIAL|BLOCKED|NOT VERIFIED \(cache\)|NOT VERIFIED|SKIPPED)\b(.*)$")
 _HEAD_NOVERDICT = re.compile(r"^\s*([A-Z]{1,2}\d{1,3})\s+-\s+(\S.+?)\s*$")
 _FIELD = re.compile(r"^\s*(Steps|performed|Expected|Actual|Result)\b\s*(.*)$")
 _TASK = re.compile(r"^\s*Task\s+#(\d+)")

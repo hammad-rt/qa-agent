@@ -1147,7 +1147,7 @@ def _main(argv=None) -> int:
     c = sub.add_parser("correct")
     c.add_argument("run_dir", type=Path)
     c.add_argument("case_id")
-    c.add_argument("verdict", choices=["PASS", "FAIL", "PARTIAL", "BLOCKED", "NOT VERIFIED", "SKIPPED", "AGENT INCOMPLETE"])
+    c.add_argument("verdict", choices=["PASS", "FAIL", "PARTIAL", "BLOCKED", "NOT VERIFIED", "NOT VERIFIED (cache)", "SKIPPED", "AGENT INCOMPLETE"])
     c.add_argument("why")
     c.add_argument("--general", action="store_true")
     c.add_argument("--project")

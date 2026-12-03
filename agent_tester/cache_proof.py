@@ -1,0 +1,243 @@
+"""Cache-proof check: after a cache-reset step, record asset version markers from
+page <script src> / <link href> tags. If the markers did not change, a case that
+checks JS, CSS or template behaviour is NOT VERIFIED (cache) instead of FAIL.
+
+Detection is generic. Which steps count as cache resets can come from the pack
+(`cache_probe.reset_steps` in pack.yaml or packs/<slug>/cache_probe.yaml).
+Core already treats Quick Repair, hard-reload, "bypass the cache" and
+"hard cache reset" as resets.
+"""
+from __future__ import annotations
+
+import os
+import re
+import sys
+from pathlib import Path
+from typing import Callable, Iterable
+from urllib.parse import urljoin, urlparse
+
+import yaml
+
+# Default step patterns (app-agnostic). Pack config may add more.
+DEFAULT_RESET_PATTERNS = (
+    r"quick\s*repair",
+    r"hard-?reload",
+    r"bypass the cache",
+    r"hard cache reset",
+    r"rebuild extensions",
+)
+
+# A case is cache-sensitive when its brief mentions these (JS / CSS / template behaviour).
+_SENSITIVE = re.compile(r"\b(?:javascript|js|css|stylesheet|templates?|layouts?)\b", re.I)
+
+_SCRIPT_LINK = re.compile(
+    r"<(?:script|link)\b[^>]*?\b(?:src|href)\s*=\s*['\"]([^'\"]+)['\"]",
+    re.I,
+)
+_V_PARAM = re.compile(r"[?&]v=([^&#\s]+)", re.I)
+# Vite/webpack-style hashed filenames: main.8a1b2c3d.js, index-AbCdEf12.css
+_CHUNK = re.compile(
+    r"""(?x)
+    ([^/?#]+[._-][A-Za-z0-9]{8,16}\.(?:js|css|mjs))
+    """,
+    re.I,
+)
+
+
+
+def _auto_fetch_ok() -> bool:
+    """Do not hit the network under unittest discover unless QA_CACHE_PROBE=1."""
+    if os.environ.get("QA_CACHE_PROBE") == "0":
+        return False
+    if os.environ.get("QA_CACHE_PROBE") == "1":
+        return True
+    argv = " ".join(sys.argv)
+    if "unittest" in sys.modules and ("discover" in sys.argv or "unittest" in argv):
+        return False
+    return True
+
+
+def extract_asset_markers(html: str) -> set[str]:
+    """Return version tokens from <script src> and <link href> tags.
+
+    A marker is either a `?v=` / `&v=` query token or a hashed filename (chunk hash).
+    """
+    if not html:
+        return set()
+    markers: set[str] = set()
+    for url in _SCRIPT_LINK.findall(html):
+        markers.update(_markers_from_url(url))
+    return markers
+
+
+def _markers_from_url(url: str) -> set[str]:
+    out: set[str] = set()
+    for m in _V_PARAM.finditer(url):
+        out.add(f"v={m.group(1)}")
+    name = urlparse(url).path.rsplit("/", 1)[-1]
+    for m in _CHUNK.finditer(name) if name else []:
+        out.add(f"chunk:{m.group(1)}")
+    # also accept a chunk hash in a path that didn't match as a lone filename
+    if not out:
+        for m in _CHUNK.finditer(url):
+            out.add(f"chunk:{m.group(1)}")
+    return out
+
+
+def _pack_config(pack) -> dict:
+    cfg = {}
+    root = getattr(pack, "root", None)
+    if root:
+        side = Path(root) / "cache_probe.yaml"
+        if side.is_file():
+            loaded = yaml.safe_load(side.read_text()) or {}
+            if isinstance(loaded, dict):
+                cfg.update(loaded)
+    pack_cfg = getattr(pack, "config", None) or {}
+    if isinstance(pack_cfg, dict) and isinstance(pack_cfg.get("cache_probe"), dict):
+        cfg.update(pack_cfg["cache_probe"])
+    return cfg
+
+
+def reset_patterns(pack=None) -> list[re.Pattern]:
+    raw = list(DEFAULT_RESET_PATTERNS)
+    extra = _pack_config(pack).get("reset_steps") or []
+    for p in extra:
+        if p and str(p) not in raw:
+            raw.append(str(p))
+    return [re.compile(p, re.I) if isinstance(p, str) else p for p in raw]
+
+
+def is_cache_reset_text(text: str, pack=None) -> bool:
+    t = text or ""
+    return any(p.search(t) for p in reset_patterns(pack))
+
+
+def is_cache_reset_case(brief: dict, pack=None) -> bool:
+    return is_cache_reset_text(_brief_text(brief), pack)
+
+
+def is_cache_sensitive_case(brief: dict) -> bool:
+    """True when the case is about JS, CSS or template/layout behaviour."""
+    return bool(_SENSITIVE.search(_brief_text(brief)))
+
+
+def _brief_text(brief: dict) -> str:
+    parts = [str(brief.get("title") or ""), str(brief.get("expected") or ""),
+             str(brief.get("area") or "")]
+    for step in brief.get("steps") or []:
+        if isinstance(step, dict):
+            parts.append(str(step.get("text") or ""))
+        else:
+            parts.append(str(getattr(step, "text", step) or ""))
+    return " ".join(parts)
+
+
+def record_markers(state, *, before: Iterable[str] | None = None,
+                   after: Iterable[str] | None = None) -> dict:
+    data = state.data.setdefault("cache_proof", {})
+    if before is not None:
+        data["before"] = sorted(set(before))
+    if after is not None:
+        data["after"] = sorted(set(after))
+    if hasattr(state, "save"):
+        state.save()
+    return data
+
+
+def markers_unchanged(state) -> bool | None:
+    """True if before and after were recorded and are equal; None if a side is missing."""
+    data = (getattr(state, "data", None) or {}).get("cache_proof") or {}
+    if "before" not in data or "after" not in data:
+        return None
+    return list(data.get("before") or []) == list(data.get("after") or [])
+
+
+def apply_verdict(result, brief: dict, state) -> object:
+    """If a JS/CSS/template case ran with an unchanged asset token, replace FAIL
+    (and PASS/PARTIAL) with NOT VERIFIED (cache)."""
+    if not is_cache_sensitive_case(brief):
+        return result
+    if markers_unchanged(state) is not True:
+        return result
+    if result.verdict in ("SKIPPED", "BLOCKED", "AGENT INCOMPLETE") or (
+            isinstance(result.verdict, str) and result.verdict.startswith("NOT VERIFIED")):
+        return result
+    before = (state.data.get("cache_proof") or {}).get("before") or []
+    after = (state.data.get("cache_proof") or {}).get("after") or []
+    why = ("asset version marker did not change after a cache reset "
+           f"(before={before or '[]'}, after={after or '[]'}); "
+           "JS/CSS/template behaviour is not verified (cache)")
+    result.verdict = "NOT VERIFIED (cache)"
+    result.note = ((result.note or "") + " " + why).strip()
+    return result
+
+
+def capture(state, brief: dict, pack=None, *, phase: str, html: str | Iterable[str] | None = None,
+            fetch: Callable[[str], str] | None = None, base_urls: dict | None = None) -> set[str]:
+    """Record markers for `phase` ('before' or 'after') from provided HTML or pack probe pages.
+
+    No-ops (and returns empty) when the brief is not a cache-reset case, or when nothing
+    can be read. Network errors from `fetch` are swallowed.
+    """
+    if phase not in ("before", "after"):
+        raise ValueError("phase must be 'before' or 'after'")
+    if not is_cache_reset_case(brief, pack):
+        return set()
+    htmls: list[str] = []
+    if isinstance(html, str):
+        htmls.append(html)
+    elif html:
+        htmls.extend(str(x) for x in html if x)
+    if not htmls and (fetch is not None or _auto_fetch_ok()):
+        htmls.extend(_fetch_probe_pages(pack, fetch=fetch, base_urls=base_urls or _run_urls(state)))
+    markers: set[str] = set()
+    for h in htmls:
+        markers |= extract_asset_markers(h)
+    if not markers:
+        return markers
+    if phase == "before":
+        record_markers(state, before=markers)
+    else:
+        record_markers(state, after=markers)
+    return markers
+
+
+def _run_urls(state) -> dict:
+    data = getattr(state, "data", None) or {}
+    urls = data.get("urls") or data.get("app_urls") or {}
+    return urls if isinstance(urls, dict) else {}
+
+
+def _fetch_probe_pages(pack, *, fetch: Callable[[str], str] | None, base_urls: dict) -> list[str]:
+    pages = _pack_config(pack).get("pages") or []
+    if not pages:
+        return []
+    get = fetch or _default_fetch
+    out: list[str] = []
+    for page in pages:
+        if isinstance(page, str):
+            url = page
+        elif isinstance(page, dict):
+            app = page.get("app") or ""
+            path = page.get("path") or page.get("url") or ""
+            base = base_urls.get(app) or page.get("base") or ""
+            url = path if str(path).startswith("http") else urljoin(str(base).rstrip("/") + "/", str(path).lstrip("/"))
+        else:
+            continue
+        if not url:
+            continue
+        try:
+            body = get(url)
+        except Exception:  # noqa: BLE001  a failed probe must not fail the case
+            continue
+        if body:
+            out.append(body)
+    return out
+
+
+def _default_fetch(url: str) -> str:
+    import requests
+    r = requests.get(url, timeout=8)
+    r.raise_for_status()
+    return r.text

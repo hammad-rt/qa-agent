@@ -9,7 +9,7 @@ from pydantic import BaseModel, Field, StringConstraints
 # A task is a Redmine issue number or a Jira key like PROJ-123 (any other string is invalid).
 TaskRef = int | Annotated[str, StringConstraints(pattern=r"^[A-Z][A-Z0-9_]+-\d+$")]
 
-Verdict = Literal["PASS", "FAIL", "PARTIAL", "BLOCKED", "NOT VERIFIED", "SKIPPED", "AGENT INCOMPLETE"]
+Verdict = Literal["PASS", "FAIL", "PARTIAL", "BLOCKED", "NOT VERIFIED", "NOT VERIFIED (cache)", "SKIPPED", "AGENT INCOMPLETE"]
 
 
 class CaseType(str, Enum):

@@ -140,6 +140,40 @@ class Flow(Base):
         self.assertEqual(code, 200)
         self.assertTrue(self.wait_done()["connected"])
 
+    def test_error_reply_without_the_state_does_not_cancel_the_sign_in(self):
+        self.configure()
+        url = O.FLOW.start(self.redirect, mcp_url=self.fake.mcp_url, jira_url="https://demo.atlassian.net")
+        code, _ = self.call("GET", f"{O.CALLBACK_PATH}?error=access_denied")          # any page could send this
+        self.assertEqual(code, 400)
+        self.assertTrue(O.status()["pending"])
+        _, loc, _ = browser_get(url)
+        with urllib.request.urlopen(loc, timeout=10) as r:
+            self.assertEqual(r.status, 200)
+        self.assertTrue(self.wait_done()["connected"])
+        code, _ = self.call("GET", loc[len(self.base):])                               # replayed link: refused
+        self.assertEqual(code, 400)
+
+    def test_callback_only_from_this_computer(self):
+        self.assertFalse(S._loopback_peer("192.168.1.20"))
+        self.assertTrue(S._loopback_peer("127.0.0.1") and S._loopback_peer("::1"))
+        for h in ("127.0.0.1:8765", "localhost:8765", "[::1]:8765", "localhost"):
+            self.assertTrue(S._loopback_host(h), h)
+        for h in ("evil.example:8765", "127.0.0.1.evil.example:8765", "", "10.0.0.5:8765"):
+            self.assertFalse(S._loopback_host(h), h)
+
+    def test_tokens_only_go_to_the_mcp_server_they_were_issued_for(self):
+        import asyncio
+        self.configure()
+        self.connect()
+        other = "http://127.0.0.1:1/v2/mcp"
+        self.assertIsNone(asyncio.run(O.FileTokenStorage("", other).get_tokens()))
+        self.assertIsNotNone(asyncio.run(O.FileTokenStorage("", self.fake.mcp_url).get_tokens()))
+        n = len(self.fake.log)
+        with self.assertRaises(J.JiraError) as cm:
+            J.make_jira(dataclasses.replace(Settings.load(), jira_mcp_url=other)).issue("DEMO-1")
+        self.assertIn("Connect Jira", str(cm.exception))
+        self.assertNotIn("register", [e[0] for e in self.fake.log[n:]])                # a run never registers
+
     def test_callback_without_a_started_sign_in_is_refused(self):
         code, body = self.call("GET", f"{O.CALLBACK_PATH}?code=x&state=y")
         self.assertEqual(code, 400)
@@ -257,6 +291,11 @@ class Secrecy(Base):
         for path in ("/api/jira/oauth/start", "/api/jira/oauth/disconnect"):
             self.assertEqual(self.call("POST", path, {}, ctype="text/plain")[0], 403)
             self.assertEqual(self.call("POST", path, {}, headers={"Origin": "http://evil.example"})[0], 403)
+
+    def test_start_and_disconnect_refuse_a_rebound_host_name(self):
+        for path in ("/api/jira/oauth/start", "/api/jira/oauth/disconnect"):
+            h = {"Host": f"rebind.example:{self.port}", "Origin": f"http://rebind.example:{self.port}"}
+            self.assertEqual(self.call("POST", path, {}, headers=h)[0], 403)
 
     def test_off_settings_file_refuses_connect(self):
         with mock.patch.dict(os.environ, {"QA_AGENT_SETTINGS": "off"}):

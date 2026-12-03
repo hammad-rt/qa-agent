@@ -18,7 +18,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlparse
 
-from ..preflight.tracker import task_of_run
+from ..preflight.tracker import task_of_run, tracker_of
+from . import settings_api
 
 ROOT = Path(__file__).resolve().parents[2]
 RUNS = ROOT / "runs"
@@ -160,7 +161,7 @@ class Job:
         self._buf = ""
         self._saved = 0                       # how much of out is already in runs/<run>/console.log
         # resume doesn't print "Run folder:", but its run is the argument
-        self.run_hint = Path(args[1]).name if len(args) > 1 and args[0] == "resume" else None
+        self.run_hint = Path(args[1]).name if len(args) > 1 and args[0] in ("resume", "bugs") else None
         self.lock = threading.Lock()
         env = {**os.environ, "PYTHONUNBUFFERED": "1", "QA_WEB": "1"}
         # Headed browser: CLI flag wins; else honor QA_HEADED already in the environment.
@@ -300,7 +301,9 @@ def run_summary(d: Path) -> dict:
             counts[v] = counts.get(v, 0) + 1
     cps = st.get("checkpoints") or []
     live = _live(d)
-    return {"id": d.name, "task": plan.get("task_id") or task_of_run(d.name), "env": plan.get("env"),
+    task = plan.get("task_id") or task_of_run(d.name)
+    return {"id": d.name, "task": task, "tracker": tracker_of(task), "sent": bool(st.get("tracker_comment")),
+            "env": plan.get("env"),
             "status": "running" if live else st.get("status", "unknown"), "cases": len(plan.get("cases") or []),
             "done": len(results), "counts": counts,
             "current": next((c.get("id") for c in plan.get("cases") or [] if c.get("id") not in results
@@ -366,6 +369,28 @@ class Handler(BaseHTTPRequestHandler):
         except ValueError:
             return {}
 
+    def _local_json(self) -> str | None:
+        """Why a state-changing request is refused (None = fine): it must be JSON from this page, not a cross-site form."""
+        if (self.headers.get("Content-Type") or "").split(";")[0].strip().lower() != "application/json":
+            return "send JSON (Content-Type: application/json)"
+        origin = self.headers.get("Origin")
+        if origin and urlparse(origin).netloc != self.headers.get("Host"):
+            return "cross-site request refused"
+        return None
+
+    def do_PUT(self):
+        try:
+            parts = [p for p in urlparse(self.path).path.split("/") if p]
+            if parts == ["api", "settings"]:
+                why = self._local_json()
+                if why:
+                    return self._send(403, {"error": why})
+                r = settings_api.save_settings(self._body())
+                return self._send(400 if "error" in r else 200, r)
+            return self._send(404, {"error": "unknown endpoint"})
+        except Exception as e:  # noqa: BLE001
+            return self._send(500, {"error": f"{type(e).__name__}"})
+
     def _run(self, name: str) -> Path | None:
         d = (RUNS / name).resolve()
         return d if d.parent == RUNS.resolve() and d.is_dir() else None
@@ -389,6 +414,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(200, knowledge())
             if parts == ["api", "memory"]:
                 return self._send(200, memory_list())
+            if parts == ["api", "settings"]:
+                return self._send(200, settings_api.get_settings())
             if len(parts) >= 3 and parts[:2] == ["api", "runs"]:
                 d = self._run(parts[2])
                 if not d:
@@ -475,6 +502,11 @@ class Handler(BaseHTTPRequestHandler):
                     return self._send(400, {"error": "too long"})
                 (d / "learned.md").write_text(text if text.endswith("\n") else text + "\n")
                 return self._send(200, {"ok": True})
+            if len(parts) == 4 and parts[:3] == ["api", "settings", "test"]:
+                why = self._local_json()
+                if why:
+                    return self._send(403, {"error": why})
+                return self._send(200, settings_api.test_connection(parts[3]))
             if parts == ["api", "start"]:
                 if any(j.proc.poll() is None for j in JOBS.values()):
                     return self._send(409, {"error": "a run is already going; stop it or wait for it to finish"})
@@ -521,15 +553,37 @@ class Handler(BaseHTTPRequestHandler):
                             "--from-draft", d.name]
                     if not _subtasks_of(d):
                         args.append("--no-subtasks")
+                elif b.get("send"):                   # manual "Send results to Jira": one comment, asks first
+                    why = self._local_json()
+                    if why:
+                        return self._send(403, {"error": why})
+                    from ..config import Settings
+                    from ..main import JIRA_SEND_OFF
+                    d = self._run(str(b["send"]))
+                    if not d:
+                        return self._send(404, {"error": "no such run"})
+                    st = _read_json(d / "state.json", {}) or {}
+                    task = (st.get("plan") or {}).get("task_id")
+                    if task is None or tracker_of(task) != "jira":
+                        return self._send(400, {"error": "only Jira runs can send results to Jira"})
+                    if not Settings.load().jira_allow_post:
+                        return self._send(403, {"error": JIRA_SEND_OFF})
+                    if st.get("tracker_comment"):
+                        return self._send(409, {"error": f"results were already sent to {task}"})
+                    if not st.get("results"):
+                        return self._send(400, {"error": "this run has no results to send yet"})
+                    args = ["bugs", str(d), "--post"]
                 elif b.get("resume"):
                     d = self._run(str(b["resume"]))
                     if not d:
                         return self._send(404, {"error": "no such run"})
                     args = ["resume", str(d)]
                 else:
-                    task = str(b.get("task", "")).strip()
-                    if not task.isdigit():
-                        return self._send(400, {"error": "enter a Redmine task number"})
+                    from ..preflight.tracker import parse_task_ref
+                    try:
+                        task = str(parse_task_ref(str(b.get("task", "")).strip())[1])
+                    except ValueError:
+                        return self._send(400, {"error": "enter a Redmine task number or a Jira key like PROJ-123"})
                     args = ["test", task, "--env", str(b.get("env") or "staging")]
                     if str(b.get("cases") or "").strip():
                         args += ["--cases", str(b["cases"]).replace(" ", "")]

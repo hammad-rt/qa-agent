@@ -31,6 +31,9 @@ DEFAULT_RESET_PATTERNS = (
 
 # A case is cache-sensitive when its brief mentions these (JS / CSS / template behaviour).
 _SENSITIVE = re.compile(r"\b(?:javascript|js|css|stylesheet|templates?|layouts?)\b", re.I)
+# Content templates are records, not cached UI code: "email template" alone must not
+# make a case cache-sensitive.
+_CONTENT_TEMPLATE = re.compile(r"\b(?:e-?mail|pdf|sms|message|document|quote|invoice|notification)\s+templates?\b", re.I)
 
 _SCRIPT_LINK = re.compile(
     r"<(?:script|link)\b[^>]*?\b(?:src|href)\s*=\s*['\"]([^'\"]+)['\"]",
@@ -132,7 +135,7 @@ def is_cache_reset_case(brief: dict, pack=None) -> bool:
 
 def is_cache_sensitive_case(brief: dict) -> bool:
     """True when the case is about JS, CSS or template/layout behaviour."""
-    return bool(_SENSITIVE.search(_brief_text(brief)))
+    return bool(_SENSITIVE.search(_CONTENT_TEMPLATE.sub(" ", _brief_text(brief))))
 
 
 def _brief_text(brief: dict) -> str:

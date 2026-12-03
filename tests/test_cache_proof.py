@@ -95,6 +95,9 @@ class ResetAndSensitive(unittest.TestCase):
     def test_sensitive_case_detects_js_css_template(self):
         self.assertTrue(is_cache_sensitive_case(JS_BRIEF))
         self.assertFalse(is_cache_sensitive_case(PLAIN_BRIEF))
+        self.assertFalse(is_cache_sensitive_case({"title": "Invoice email template shows the new total",
+                                                  "steps": [{"text": "Edit the PDF template"}]}))
+        self.assertTrue(is_cache_sensitive_case({"title": "Edit view template shows the badge"}))
 
 
 class RecordAndApply(unittest.TestCase):

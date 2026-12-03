@@ -1,0 +1,177 @@
+{
+  "id": "185929_tc3",
+  "source": {
+    "run_id": "185929",
+    "run_folder_suffix_omitted": true,
+    "case_id": "TC3",
+    "attempt": 1,
+    "note": "Minimal scrubbed fixture of the first TC3 attempt from run 185929. Hosts, person names, order ids, record ids and tracking numbers are placeholders. Model tool calls only; code-injected explore/loop_detected rows are not included because the harness's TesterSession must produce them."
+  },
+  "app": "portal",
+  "case_id": "TC3",
+  "title": "Portal delete all editable parcels",
+  "area": "portal_shipping_only",
+  "expected": "Declared Value and Protection are 0; remaining package shipping is unchanged; any already received parcels remain.",
+  "steps": [
+    {
+      "n": 1,
+      "text": "Log in to portal as customer",
+      "app": "portal"
+    },
+    {
+      "n": 2,
+      "text": "Open editable Shipping Only order tracking",
+      "app": "portal"
+    },
+    {
+      "n": 3,
+      "text": "Remove every still-editable tracking row and Save",
+      "app": "portal",
+      "action_type": "change_settings"
+    },
+    {
+      "n": 4,
+      "text": "Verify Declared Value, Protection, and package shipping",
+      "app": "portal"
+    }
+  ],
+  "pages": {
+    "home": "### Page\n- Page URL: https://portal.example.test/home\n- Page Title: Example Store | Home\n### Snapshot\n```yaml\n- generic [active] [ref=e1]:\n  - alert [ref=e49]: Welcome, Test User\n  - generic [ref=e56]:\n    - complementary [ref=e58]:\n      - navigation [ref=e62]:\n        - button \"Shipping Only Order\" [ref=e70] [cursor=pointer]\n        - button \"Buy & Ship Orders\" [ref=e75] [cursor=pointer]\n        - link \"Your Profile\" [ref=e84] [cursor=pointer]:\n          - /url: /profile\n    - generic [ref=e87]:\n      - banner [ref=e88]:\n        - generic \"Hi, Test User\" [ref=e90]\n      - main [ref=e91]:\n        - heading \"Welcome, Test User\" [level=1] [ref=e95]\n        - link \"ORDER_1\" [ref=e184] [cursor=pointer]:\n          - /url: /shipping-only?editedOrder=ORDER_1\n        - link \"ORDER_2\" [ref=e189] [cursor=pointer]:\n          - /url: /shipping-only?editedOrder=ORDER_2\n        - link \"ORDER_3\" [ref=e204] [cursor=pointer]:\n          - /url: /shipping-only?editedOrder=ORDER_3\n```\n",
+    "edit": "### Page\n- Page URL: https://portal.example.test/shipping-only/edit/RECORD_ID?orderNumber=ORDER_1\n- Page Title: Edit ORDER_1 - Shipping Only\n### Snapshot\n```yaml\n- generic [active] [ref=e1]:\n  - alert [ref=e49]\n  - generic [ref=e56]:\n    - complementary [ref=e58]:\n      - navigation [ref=e62]:\n        - button \"Shipping Only Order\" [expanded] [ref=e70] [cursor=pointer]\n        - button \"Buy & Ship Orders\" [ref=e75] [cursor=pointer]\n    - generic [ref=e87]:\n      - banner [ref=e88]:\n        - generic \"Hi, Test User\" [ref=e90]\n      - main [ref=e91]:\n        - heading \"Edit Tracking Information\" [level=1] [ref=e366]\n        - paragraph [ref=e367]: Enter the tracking number and package details from the seller or sender of the package.\n        - generic [ref=e372]: ORDER_1\n        - heading \"Tracking Number 1\" [level=2] [ref=e383]\n        - textbox \"Copy & Paste tracking number here\" [ref=e389]: TRACKING_1\n        - paragraph [ref=e417]: Parcel Value in USD\n        - textbox \"Enter total parcel value in USD\" [ref=e420]: \"500.00\"\n        - button \"Add Another Tracking Number\" [ref=e424] [cursor=pointer]\n        - button \"Edit Order Details\" [ref=e353] [cursor=pointer]\n        - checkbox \"Providing false or misleading package information may result in penalties or confiscation of your shipment by U.S. or Kenyan customs authorities. Check this box to confirm that all item descriptions and declared values are accurate.\" [ref=e446]\n        - button \"Save\" [ref=e450] [cursor=pointer]\n        - button \"Back\" [ref=e451] [cursor=pointer]\n```\n"
+  },
+  "calls": [
+    {
+      "tool": "mark_step",
+      "args": {
+        "n": 1,
+        "reason": ""
+      }
+    },
+    {
+      "tool": "browser_snapshot",
+      "args": {},
+      "page": "home"
+    },
+    {
+      "tool": "browser_click",
+      "args": {
+        "element": "link \"ORDER_1\"",
+        "target": "e184"
+      },
+      "page": "home"
+    },
+    {
+      "tool": "browser_snapshot",
+      "args": {},
+      "page": "edit"
+    },
+    {
+      "tool": "browser_click",
+      "args": {
+        "element": "button \"Edit Order Details\"",
+        "target": "e353"
+      },
+      "page": "edit"
+    },
+    {
+      "tool": "browser_snapshot",
+      "args": {},
+      "page": "edit"
+    },
+    {
+      "tool": "mark_step",
+      "args": {
+        "n": 2,
+        "reason": ""
+      }
+    },
+    {
+      "tool": "browser_click",
+      "args": {
+        "element": "checkbox \"Providing false or misleading package information may result in penalties or confiscation of your shipment by U.S. or Kenyan customs authorities. Check this box to confirm that all item descriptions and declared values are accurate.\"",
+        "target": "e446"
+      },
+      "page": "edit"
+    },
+    {
+      "tool": "browser_snapshot",
+      "args": {},
+      "page": "edit"
+    },
+    {
+      "tool": "browser_snapshot",
+      "args": {},
+      "page": "edit"
+    },
+    {
+      "tool": "browser_snapshot",
+      "args": {},
+      "page": "edit"
+    },
+    {
+      "tool": "browser_snapshot",
+      "args": {},
+      "page": "edit"
+    },
+    {
+      "tool": "browser_snapshot",
+      "args": {},
+      "page": "edit"
+    },
+    {
+      "tool": "browser_snapshot",
+      "args": {},
+      "page": "edit"
+    },
+    {
+      "tool": "browser_snapshot",
+      "args": {},
+      "page": "edit"
+    },
+    {
+      "tool": "browser_snapshot",
+      "args": {},
+      "page": "edit"
+    },
+    {
+      "tool": "browser_snapshot",
+      "args": {},
+      "page": "edit"
+    },
+    {
+      "tool": "browser_snapshot",
+      "args": {},
+      "page": "edit"
+    },
+    {
+      "tool": "browser_snapshot",
+      "args": {},
+      "page": "edit"
+    },
+    {
+      "tool": "browser_snapshot",
+      "args": {},
+      "page": "edit"
+    },
+    {
+      "tool": "browser_snapshot",
+      "args": {},
+      "page": "edit"
+    },
+    {
+      "tool": "browser_snapshot",
+      "args": {},
+      "page": "edit"
+    },
+    {
+      "tool": "browser_snapshot",
+      "args": {},
+      "page": "edit"
+    },
+    {
+      "tool": "browser_snapshot",
+      "args": {},
+      "page": "edit"
+    }
+  ]
+}

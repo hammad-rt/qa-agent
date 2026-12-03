@@ -123,6 +123,27 @@ class Queue(unittest.TestCase):
         CQ.set_account(self.state, {"rid": "c", "op": "account", "target": new[0]["id"], "app": "crm", "account": "x"})
         self.assertEqual(new[0]["account"]["account"], "admin")                 # not after it started
 
+    def test_now_falls_back_when_the_running_case_depends_on_the_redo(self):
+        plan = _dep_plan()
+        self.state.set_plan(plan)
+        self.state.set_result(CaseResult(case_id="TC1", verdict="PASS"))
+        CQ.ensure(self.state, plan)
+        CQ.start(self.state, CQ.next_entry(self.state))                      # TC2 (depends on TC1) is running
+        new = CQ.request_redo(self.state, plan, "TC1", "now", request_id="r1")
+        self.assertEqual(new[0]["mode"], "after_current")
+        self.assertIsNone(CQ.running_entry(self.state).get("pause_requested"))
+
+    def test_a_half_written_request_line_is_read_next_time(self):
+        self.state.set_result(CaseResult(case_id="TC1", verdict="PASS"))
+        CQ.ensure(self.state, self.plan)
+        f = self.state.dir / CQ.REQUESTS_FILE
+        f.write_text('{"rid": "a1", "op": "redo", "case": "TC1", "mo')
+        CQ.absorb(self.state, self.plan)
+        self.assertFalse([e for e in CQ.entries(self.state) if e["kind"] == "redo"])
+        f.write_text('{"rid": "a1", "op": "redo", "case": "TC1", "mode": "after_current"}\n')
+        CQ.absorb(self.state, self.plan)
+        self.assertEqual(len([e for e in CQ.entries(self.state) if e["kind"] == "redo"]), 1)
+
     def test_flaky_and_attempt_lines(self):
         for v in ("FAIL", "PASS"):
             self.state.data.setdefault("attempts", {}).setdefault("TC3", []).append(

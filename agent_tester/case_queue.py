@@ -257,7 +257,10 @@ def _requests(run_dir: Path) -> list[dict]:
     if not f.exists():
         return []
     rows = []
-    for line in f.read_text().splitlines():
+    text = f.read_text()
+    if text and not text.endswith("\n"):
+        text = text[:text.rfind("\n") + 1]            # the page is mid-write: read that last line next time
+    for line in text.splitlines():
         try:
             rows.append(json.loads(line))
         except ValueError:
@@ -320,6 +323,8 @@ def request_redo(state, plan, case: str, mode: str = "after_current", reason: st
         _reject(state, row, f"{case} has not run yet")
         return []
     roots = dependents(plan, [case])
+    if mode == "now" and any(e["status"] == "running" and e["case_id"] in roots for e in q):
+        mode = "after_current"                           # the running case depends on this one: pausing it is no use
     todo = []
     for cid in roots:
         m = [e for e in q if e["case_id"] == cid]

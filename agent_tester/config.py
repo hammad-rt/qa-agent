@@ -31,6 +31,13 @@ def write_env_secret(name: str, value: str, path: Path | None = None) -> None:
     os.environ[name] = value
 
 
+def env_flag(name: str, default: bool = False) -> bool:
+    v = os.environ.get(name, "").strip().lower()
+    if not v:
+        return default
+    return v in ("1", "true", "yes", "on")
+
+
 @dataclass
 class Settings:
     llm_base_url: str
@@ -46,6 +53,15 @@ class Settings:
     memory_db: Path
     run_retention: int
     min_free_gb: float
+    # Jira (optional). Secrets JIRA_API_TOKEN / JIRA_PAT_TOKEN are read by name and never logged.
+    jira_url: str = ""
+    jira_mode: str = "auto"           # auto (*.atlassian.net -> mcp, else rest) | mcp | rest | cloud-rest
+    jira_email: str = ""
+    jira_api_token: str = ""
+    jira_pat_token: str = ""
+    jira_mcp_url: str = "https://mcp.atlassian.com/v2/mcp"
+    jira_cloud_id: str = ""
+    jira_allow_post: bool = False     # "Allow sending results": off = never comment on Jira
 
     @classmethod
     def load(cls) -> "Settings":
@@ -65,6 +81,14 @@ class Settings:
             memory_db=Path(e("MEMORY_DB", str(ROOT / "memory" / "memory.db"))),
             run_retention=int(e("RUN_RETENTION", "5")),
             min_free_gb=float(e("MIN_FREE_GB", "5")),
+            jira_url=e("JIRA_URL", "").strip().rstrip("/"),
+            jira_mode=(e("JIRA_MODE", "auto").strip().lower() or "auto"),
+            jira_email=e("JIRA_EMAIL", "").strip(),
+            jira_api_token=e("JIRA_API_TOKEN", ""),
+            jira_pat_token=e("JIRA_PAT_TOKEN", ""),
+            jira_mcp_url=(e("JIRA_MCP_URL", "").strip() or "https://mcp.atlassian.com/v2/mcp"),
+            jira_cloud_id=e("JIRA_CLOUD_ID", "").strip(),
+            jira_allow_post=env_flag("JIRA_ALLOW_POST"),
         )
 
 

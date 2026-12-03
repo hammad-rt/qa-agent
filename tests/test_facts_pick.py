@@ -55,3 +55,18 @@ class FactsPick(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class PackKnownMisses(unittest.TestCase):
+    def test_known_misses_are_generic_and_picked_by_relevance(self):
+        f = FACTS.read_text()
+        out = relevant(f, "Express change panel opens from edit link")
+        self.assertIn("Overlay, not reflow (#183212)", out)
+        self.assertIn("not the spec", out)
+        self.assertLessEqual(len(out), 9000)
+        self.assertIn("Round trip and re-save (#186160)", relevant(f, "switch currency and back, re-save, reopen"))
+        self.assertIn("Follow the number", relevant(f, "order total price in the email and invoice"))
+        self.assertIn("Shipment Value (USD)", f)
+        block = f[f.index("## Known misses to look for"):]
+        import re
+        self.assertIsNone(re.search(r"https?://|@|\$\d|(?<!#)\b\d{4,}\b", block))

@@ -123,6 +123,7 @@ def save_guide(d: Path, text: str) -> dict:
             "at": datetime.now().isoformat(timespec="seconds"),
             "text": text,
             "when": "live" if live else "queued",
+            "id": f"g{sum(1 for _ in open(d / 'guidance.jsonl')) if (d / 'guidance.jsonl').exists() else 0}",
         }) + "\n")
     return {"ok": True, "queued": not live}
 
@@ -365,7 +366,8 @@ def run_detail(d: Path) -> dict:
             "compactions": st.get("compactions") or [], "case_ledgers": st.get("case_ledgers") or {},
             "action_log": (st.get("action_log") or [])[-400:], "shots": shots, "progress": progress,
             "reports": sorted(reports), "model": st.get("model"), "mode": st.get("mode"),
-            "prompt": cli_prompt(d), **queue_info(st, d)}
+            "prompt": cli_prompt(d), **queue_info(st, d),
+            "guidance": __import__("agent_tester.guidance", fromlist=["view"]).view(d)}
 
 
 def cli_prompt(d: Path) -> dict | None:

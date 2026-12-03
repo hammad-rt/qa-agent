@@ -9,7 +9,7 @@ stopped_turn_result), so a later PR that changes the mapping changes the replay 
 
 A fixture may also carry "queue": {"cases": [...], "done": [...]} (the run's plan and finished cases) and
 "events": [{"before_call": N, "redo": {"case": "TC1", "mode": "now"}}] (a Redo click arriving before call N),
-which drives the real case queue; "expect" then takes paused, ran_tools and queued_redo.
+which drives the real case queue; an event may also be {"before_call": N, "guidance": "text"} (a note typed on the page); "expect" then takes paused, ran_tools and queued_redo.
 
 Adding a fixture: drop a scrubbed JSON file in tests/fixtures/loop_replay/ with "calls"
 (and optional "pages", "pack", "env", "apps", "expect"). fixture_paths() lists them, and
@@ -128,7 +128,7 @@ def _setup_queue(sess: TesterSession, fix: dict) -> list[dict]:
     """Build the run's plan, finished cases and queue for a fixture that tests redo behaviour."""
     q = fix.get("queue")
     if not q:
-        return []
+        return [dict(e) for e in fix.get("events") or []]
     from .. import case_queue
     from ..models import CaseType, PlannedCase, Step, TestPlan
     st = sess.state
@@ -159,8 +159,12 @@ def replay(fix: dict, run_dir: Path, *, pack=None) -> ReplayOutcome:
         while True:
             for ev in [e for e in events if e["before_call"] == model.index]:
                 from .. import case_queue
-                case_queue.add_request(sess.state.dir, "redo", mode=ev["redo"].get("mode", "after_current"),
-                                       case=ev["redo"]["case"], reason="replay")
+                if ev.get("redo"):
+                    case_queue.add_request(sess.state.dir, "redo", mode=ev["redo"].get("mode", "after_current"),
+                                           case=ev["redo"]["case"], reason="replay")
+                if ev.get("guidance"):                       # a note typed on the run page
+                    with (sess.state.dir / "guidance.jsonl").open("a") as f:
+                        f.write(json.dumps({"text": ev["guidance"], "when": "live"}) + "\n")
                 events.remove(ev)
             call = model.next_call()
             if call is None:
@@ -190,7 +194,7 @@ def replay(fix: dict, run_dir: Path, *, pack=None) -> ReplayOutcome:
 def check_expectations(out: ReplayOutcome, expect: dict) -> list[str]:
     """Compare a replay against a fixture's "expect" block; returns the mismatches (empty = OK).
     Keys: verdict (or null for "reaches the judge"), note_contains, limit_hit, loop, stuck,
-    finished, stopped_by_code, paused, ran_tools, queued_redo, logged_tools (subset of action_log tools), min_held."""
+    finished, stopped_by_code, paused, ran_tools, queued_redo, guidance_live, guidance_status, logged_tools (subset of action_log tools), min_held."""
     bad: list[str] = []
     sr = out.session.result
     if "verdict" in expect:
@@ -210,6 +214,16 @@ def check_expectations(out: ReplayOutcome, expect: dict) -> list[str]:
     for t in expect.get("logged_tools") or []:
         if t not in logged:
             bad.append(f"action_log has no {t!r}")
+    if "guidance_live" in expect:
+        from .. import guidance
+        got = [x["text"] for x in guidance.live_for_case(out.session.state, out.session.case_id)]
+        if got != expect["guidance_live"]:
+            bad.append(f"live guidance {got!r} != {expect['guidance_live']!r}")
+    if "guidance_status" in expect:
+        from .. import guidance
+        got = {str(n["idx"]): n["status"] for n in guidance.view(out.session.state.dir)["notes"]}
+        if got != expect["guidance_status"]:
+            bad.append(f"note status {got!r} != {expect['guidance_status']!r}")
     if "paused" in expect and bool(sr.paused) != bool(expect["paused"]):
         bad.append(f"paused is {sr.paused!r}")
     if "ran_tools" in expect and out.ran_tools != expect["ran_tools"]:

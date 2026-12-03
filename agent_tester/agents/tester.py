@@ -834,7 +834,13 @@ class TesterSession:
         note = TesterSession._new_guidance(self)
         if note:
             self._guidance_notes = getattr(self, "_guidance_notes", []) + [note]
-        if note and name != "finish":
+        if note and name != "finish" and name not in ACTING_TOOLS:
+            # A read (snapshot, find, mark_step ...) is not thrown away: the note is pinned and reaches the very
+            # next model call, and the step is kept.
+            self.state.log_action(case_id=self.case_id, app=self.app, tool="guidance", args={"during": name},
+                                  plan_step=self.current_step, outcome="user guidance delivered")
+            self.state.checkpoint(f"{self.case_id} ({self.app}): guidance from the user delivered to the agent")
+        elif note and name != "finish":
             self.state.log_action(case_id=self.case_id, app=self.app, tool=name, args=_safe_args(args),
                                   plan_step=self.current_step, approval="held", outcome="user guidance delivered")
             self.state.checkpoint(f"{self.case_id} ({self.app}): guidance from the user delivered to the agent")
@@ -1206,11 +1212,12 @@ class TesterSession:
         ledger = TesterSession._add_ledger(self, contents)
         if event:
             TesterSession._announce_compaction(self, llm_request, event, ledger)
-        notes = getattr(self, "_guidance_notes", [])
-        if notes and contents is not None:           # ADK rebuilds the request each call: keep the notes in view
+        from .. import guidance as G
+        pinned = G.active_block(self.state, self.case_id, bool((getattr(self, "brief", None) or {}).get("read_only")))
+        if pinned and contents is not None:          # rendered on every call, after _compact: it cannot be compacted away
             from google.genai import types as _gt
-            text = "\n\n".join(notes) + "\nApply this now, in your current step, and keep following it."
-            contents.append(_gt.Content(role="user", parts=[_gt.Part(text=(ledger + "\n\n" + text) if ledger else text)]))
+            _text = (ledger + "\n\n" + pinned) if ledger else pinned
+            contents.append(_gt.Content(role="user", parts=[_gt.Part(text=_text)]))
         elif ledger:
             _append_tail(contents, ledger)
         return None
@@ -1449,9 +1456,12 @@ class TesterSession:
         from ..auto import ask_line_async
         t0 = time.time()
         self.state.checkpoint(f"{self.case_id} ({self.app}): waiting for the user's answer")
+        from .. import guidance as G
+        G.note_waiting(self.state.dir, "your answer to a prompt (a note you type is read right away)")
         try:
             return await ask_line_async(prompt, secret, guidance=lambda: TesterSession._guidance_now(self))
         finally:
+            G.note_waiting(self.state.dir, None)
             self.deadline += time.time() - t0
             self.paused_seconds = getattr(self, "paused_seconds", 0.0) + (time.time() - t0)
 
@@ -1499,6 +1509,9 @@ class TesterSession:
             rows = [json.loads(l) for l in f.read_text().splitlines() if l.strip()]
         except (OSError, ValueError):
             return None
+        from .. import guidance as G
+        if not hasattr(self, "_guide_delivered"):          # a later turn of the same case keeps what it already has
+            self._guide_delivered = {x["idx"] for x in G.live_for_case(self.state, getattr(self, "case_id", ""))}
         delivered = set(getattr(self, "_guide_delivered", set()) or [])
         data = getattr(self.state, "data", None) or {}
         done = set(data.get("guidance_redo_done") or []) if isinstance(data, dict) else set()
@@ -1517,6 +1530,15 @@ class TesterSession:
             if _guide_fits(r, getattr(self, "case_id", ""), self.state):
                 new.append(r)
                 delivered.add(i)
+                text = str(r.get("text", "")).strip()
+                if text:
+                    cid, step = getattr(self, "case_id", ""), getattr(self, "current_step", None)
+                    G.keep_for_case(self.state, cid, i, text)
+                    G.mark(self.state.dir, i, "delivered", f"delivered to {cid}" + (f" at step {step}" if step else ""),
+                           case_id=cid, step=step)
+            else:
+                tg = sorted(_guide_targets(str(r.get("text", "")), self.state))
+                G.mark(self.state.dir, i, "held", f"waiting for {', '.join(tg)}")
         self._guide_delivered = delivered
         if not new:
             return None

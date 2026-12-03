@@ -1,0 +1,104 @@
+{
+ "app": "portal",
+ "case_id": "TC3",
+ "title": "Portal delete all editable parcels",
+ "area": "portal_shipping_only",
+ "expected": "Declared Value and Protection are 0; remaining package shipping is unchanged; any already received parcels remain.",
+ "steps": [
+  {
+   "n": 1,
+   "text": "Log in to portal as customer",
+   "app": "portal"
+  },
+  {
+   "n": 2,
+   "text": "Open editable Shipping Only order tracking",
+   "app": "portal"
+  },
+  {
+   "n": 3,
+   "text": "Remove every still-editable tracking row and Save",
+   "app": "portal"
+  },
+  {
+   "n": 4,
+   "text": "Verify Declared Value, Protection, and package shipping",
+   "app": "portal"
+  }
+ ],
+ "pages": {
+  "home": "### Page\n- Page URL: https://portal.example.test/home\n- Page Title: Example Store | Home\n### Snapshot\n```yaml\n- generic [active] [ref=e1]:\n  - alert [ref=e49]: Welcome, Test User\n  - generic [ref=e56]:\n    - complementary [ref=e58]:\n      - navigation [ref=e62]:\n        - button \"Shipping Only Order\" [ref=e70] [cursor=pointer]\n        - button \"Buy & Ship Orders\" [ref=e75] [cursor=pointer]\n        - link \"Your Profile\" [ref=e84] [cursor=pointer]:\n          - /url: /profile\n    - generic [ref=e87]:\n      - banner [ref=e88]:\n        - generic \"Hi, Test User\" [ref=e90]\n      - main [ref=e91]:\n        - heading \"Welcome, Test User\" [level=1] [ref=e95]\n        - link \"ORDER_1\" [ref=e184] [cursor=pointer]:\n          - /url: /shipping-only?editedOrder=ORDER_1\n        - link \"ORDER_2\" [ref=e189] [cursor=pointer]:\n          - /url: /shipping-only?editedOrder=ORDER_2\n        - link \"ORDER_3\" [ref=e204] [cursor=pointer]:\n          - /url: /shipping-only?editedOrder=ORDER_3\n```\n"
+ },
+ "id": "guidance_read_kept_action_held",
+ "source": {
+  "note": "Synthetic, reuses the scrubbed home page of 185929_tc3. A note typed before a snapshot is delivered without throwing the read away; a note typed before a click holds that click once; both notes stay pinned for the case."
+ },
+ "events": [
+  {
+   "before_call": 2,
+   "guidance": "use the Contact details tab"
+  },
+  {
+   "before_call": 4,
+   "guidance": "do not use the old link"
+  }
+ ],
+ "calls": [
+  {
+   "tool": "mark_step",
+   "args": {
+    "n": 1,
+    "reason": ""
+   }
+  },
+  {
+   "tool": "browser_snapshot",
+   "args": {},
+   "page": "home"
+  },
+  {
+   "tool": "browser_snapshot",
+   "args": {},
+   "page": "home"
+  },
+  {
+   "tool": "browser_snapshot",
+   "args": {},
+   "page": "home"
+  },
+  {
+   "tool": "browser_click",
+   "args": {
+    "element": "link \"ORDER_1\"",
+    "target": "e184"
+   },
+   "page": "home"
+  },
+  {
+   "tool": "browser_click",
+   "args": {
+    "element": "link \"ORDER_1\"",
+    "target": "e184"
+   },
+   "page": "home"
+  }
+ ],
+ "expect": {
+  "ran_tools": [
+   "mark_step",
+   "browser_snapshot",
+   "browser_snapshot",
+   "browser_snapshot",
+   "browser_click"
+  ],
+  "min_held": 1,
+  "guidance_live": [
+   "use the Contact details tab",
+   "do not use the old link"
+  ],
+  "guidance_status": {
+   "0": "delivered",
+   "1": "delivered"
+  }
+ }
+}

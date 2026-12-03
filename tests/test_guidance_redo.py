@@ -113,7 +113,7 @@ class RedoDetect(unittest.TestCase):
             self.assertGreaterEqual(G.infer_redo(st, plan), 1)
             texts = next(e for e in CQ.entries(st) if e["status"] == "queued" and e["case_id"] == "TC1")["guidance"]
             self.assertTrue(any("so redo TC1" in t for t in texts))
-            self.assertTrue(any("another order" in t for t in texts))
+            self.assertFalse(any("another order" in t for t in texts))     # an untargeted note is never swallowed
             self.assertEqual(G.infer_redo(st, plan), 0)
 
     def test_undelivered_listed(self):
@@ -196,10 +196,10 @@ class RedoRunLoop(unittest.TestCase):
             self.assertTrue(redo_briefs)
             texts = " ".join(redo_briefs[0].get("redo_guidance") or [])
             self.assertIn("so redo TC1", texts)
-            self.assertIn("another order", texts)
-            # The live TC2 session must not be handed the batch meant for the redo.
+            self.assertNotIn("another order", texts)
+            # The untargeted note stays with the live case (TC2 got it); the redo note itself is not given to TC2.
             leaked_text = " ".join(x or "" for x in leaked)
-            self.assertNotIn("another order", leaked_text)
+            self.assertIn("another order", leaked_text)
             self.assertNotIn("so redo TC1", leaked_text)
             self.assertEqual(st.result("TC1").verdict, "PASS")
             self.assertEqual(st.result("TC1").note, "redone")

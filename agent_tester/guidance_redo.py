@@ -119,7 +119,7 @@ def _note_time(row: dict):
 
 
 def accompanying_notes(state, plan, hit: dict, window_sec: int = 120) -> list[tuple[int, str]]:
-    """Other notes in the same batch as a redo note: untargeted, or naming only the redo cases.
+    """Other notes in the same batch as a redo note: only those that name the redo case(s).
 
     Neighbours immediately before/after the redo note, or within `window_sec` of its timestamp
     (when present). A note that names a different case, or a redo of a different case, ends the walk.
@@ -140,8 +140,8 @@ def accompanying_notes(state, plan, hit: dict, window_sec: int = 120) -> list[tu
         if not text:
             return False
         targets = {t.upper() for t in guide_targets(text, plan)}
-        if targets and not targets <= cases:
-            return False
+        if not targets or not targets <= cases:
+            return False          # an untargeted note stays with the case that is running; it is never swallowed
         return True
 
     def take(i: int, row: dict) -> bool:
@@ -223,6 +223,9 @@ def infer_redo(state, plan) -> int:
         if i not in done:
             done.append(i)
     texts = [hit["text"]] + [txt for _, txt in batch if txt and txt != hit["text"]]
+    from . import guidance as G
+    for i in [hit["note_idx"]] + [i for i, _ in batch]:
+        G.mark(state.dir, i, "redo", f"applied to the redo of {', '.join(hit['cases'])}")
     got = 0
     for cid in hit["cases"]:
         if CQ.request_redo(state, plan, cid, "after_current", f"asked in a note: {hit['text'][:80]}", "text",
@@ -251,6 +254,9 @@ def undelivered_guidance(state, plan) -> list[dict]:
         targets = guide_targets(text, plan)
         if i in redo_done:
             continue
+        from . import guidance as G
+        if G.status_of(state.dir, i) in ("delivered", "redo"):
+            continue                      # the run process recorded that the agent got it
         if is_redo_intent(text) and targets:
             out.append({"note_idx": i, "text": text, "targets": sorted(targets),
                         "why": "redo-intent note was never consumed"})

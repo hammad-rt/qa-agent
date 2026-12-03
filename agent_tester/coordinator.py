@@ -25,6 +25,16 @@ class RunPaused(RuntimeError):
     """LLM or browser kept failing; state is checkpointed and `resume` continues from here."""
 
 
+def _wait_model(state) -> bool:
+    """wait_for_model, telling the page what the agent is waiting on (a note typed meanwhile is read first after it)."""
+    from . import guidance
+    guidance.note_waiting(state.dir, "the model server (a note you type is read by the first call after it returns)")
+    try:
+        return wait_for_model()
+    finally:
+        guidance.note_waiting(state.dir, None)
+
+
 def app_turns(case: PlannedCase) -> list[tuple[str, list[int]]]:
     """Group consecutive steps by app: [('portal',[0,1]), ('crm',[2]), ('portal',[3])]."""
     turns: list[tuple[str, list[int]]] = []
@@ -426,7 +436,7 @@ def _run_case(plan, case, state, testers, judge, max_retries, manual_login=None,
                     outages += 1
                     attempt -= 1
                     state.checkpoint(f"{case.id} ({app}): model server unreachable, waiting for it to come back")
-                    if wait_for_model():
+                    if _wait_model(state):
                         continue
                 if changed or attempt > max_retries:  # never replay a turn that changed data; mark the case and go on
                     state.checkpoint(f"{case.id} ({app}) failed: {type(e).__name__}: {e}")
@@ -500,7 +510,7 @@ def _run_case(plan, case, state, testers, judge, max_retries, manual_login=None,
             except Exception as e:                # noqa: BLE001
                 if left and is_retryable(e):      # model server dropped: wait for it and ask the judge again
                     state.checkpoint(f"{case.id}: judge lost the model server, waiting for it to come back")
-                    if wait_for_model():
+                    if _wait_model(state):
                         continue
                 raise
     except Exception as e:                        # noqa: BLE001  judge output unusable; keep the run going

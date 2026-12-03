@@ -66,6 +66,7 @@ CAPTCHA_JS = r"""async (page) => {
 
 class CaptchaNeedsPerson(HelperError):
     """reCAPTCHA showed a picture puzzle (or the checkbox would not tick): only then does a person step in."""
+    kind = "captcha"
 
 
 async def solve_checkbox(browser) -> dict:
@@ -103,7 +104,22 @@ def _pick(boxes, field: dict):
 
 
 class LoginRejected(HelperError):
-    """The form was filled and submitted but the site kept showing it (wrong password, LDAP error, ...)."""
+    """The form was filled and submitted but the site kept showing it with no sign of an outage: most likely a
+    wrong password, so the person may be asked once for another."""
+    kind = "rejected"
+
+
+class LoginEnvironmentDown(HelperError):
+    """The login page or its page text shows an environment outage (auth backend such as LDAP unreachable, gateway
+    error, maintenance). The password is not the problem, so there is no re-prompt and no retry: the case is BLOCKED
+    with this reason."""
+    kind = "environment"
+
+
+def environment_block(text: str, pack=None) -> str | None:
+    """The outage marker found in login-page text (core markers plus the pack's error_markers), or None."""
+    from agent_tester.env_errors import classify_env_text
+    return classify_env_text(text, pack)
 
 
 async def run(browser, ctx, account: str, path: str = ""):
@@ -159,6 +175,16 @@ async def _attempt(browser, ctx, account: str, path: str = ""):
             # an earlier case already logged in on this app; the browser session is shared, so this is not an error
             return {"values": {"logged_in": "yes"}, "screenshots": [],
                     "notes": f"Already logged in on {ctx.app} (shared session); no login needed"}
+        marker = environment_block(form.get("error") or "", getattr(ctx, "pack", None))
+        if marker is None:
+            try:
+                marker = environment_block(await browser.snapshot(), getattr(ctx, "pack", None))
+            except Exception:  # noqa: BLE001  the outage check never hides the real error below
+                marker = None
+        if marker:
+            raise LoginEnvironmentDown(
+                f"environment problem on {ctx.app}: the login page shows {marker!r} instead of a login form. "
+                "This is not a password problem; do not retry the login.")
         raise HelperError("no login form on this page (no visible password field); if you are already logged in, "
                           "skip the login step")
     if not form.get("user"):
@@ -198,6 +224,13 @@ async def _attempt(browser, ctx, account: str, path: str = ""):
     shot = await browser.screenshot(free_name(ctx.shot_prefix, f"login-{ctx.app}-{account}", always_number=True))
     used = f"{_fdesc(form['user'])} / {_fdesc(form['password'])} / submit {_fdesc(sub) if sub else 'Enter'}"
     if still_on_form:
+        marker = environment_block(after.get("error") or "", getattr(ctx, "pack", None)) \
+            or environment_block(page, getattr(ctx, "pack", None))
+        if marker:
+            raise LoginEnvironmentDown(
+                f"environment problem on {ctx.app}: login for {account} ({acc['username']}) failed and the page says "
+                f"{(after.get('error') or marker)[:120]!r}. The login backend is not reachable; this is not a wrong "
+                "password. Do not retry; the case is BLOCKED until the environment is back.")
         seen = (f"the page says: {after['error']}" if after.get("error")
                 else "no error message, the form just stayed")
         raise LoginRejected(f"login failed for {account} ({acc['username']}) using {used}; {seen}. "

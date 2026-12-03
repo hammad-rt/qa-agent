@@ -14,16 +14,11 @@ from dataclasses import asdict, dataclass
 from typing import Callable
 from urllib.parse import urljoin, urlparse
 
+from ..env_errors import DEFAULT_ERROR_MARKERS, classify_env_text  # noqa: F401  (re-exported)
 from .gap_resolver import ENV_ALIASES, normalize_env
 from .tracker import tracker_of
 
 TIMEOUT = 10
-DEFAULT_ERROR_MARKERS = (
-    "can't contact ldap",
-    "bad gateway",
-    "service unavailable",
-    "database error",
-)
 URL_RE = re.compile(r"https?://[^\s<>\"']+", re.I)
 HOSTPORT_RE = re.compile(r"\b([a-z0-9](?:[a-z0-9.-]*[a-z0-9])?(?:\[[^\]]+\])?):(\d{2,5})\b", re.I)
 
@@ -60,19 +55,8 @@ def http_get(url: str, timeout: float = TIMEOUT, headers: dict | None = None) ->
 
 
 def classify_page_error(text: str, pack=None) -> str | None:
-    """Return the first matching error marker in page text, or None."""
-    markers, seen = [], set()
-    extra = list((getattr(pack, "config", None) or {}).get("error_markers") or [])
-    for m in list(DEFAULT_ERROR_MARKERS) + extra:
-        key = (m or "").strip().lower()
-        if key and key not in seen:
-            seen.add(key)
-            markers.append(key)
-    body = (text or "").lower()
-    for m in markers:
-        if m in body:
-            return m
-    return None
+    """Return the first matching error marker in page text, or None (markers live in agent_tester.env_errors)."""
+    return classify_env_text(text, pack)
 
 
 def ticket_from_bundle(bundle, task_text: str = "") -> dict:
@@ -517,7 +501,7 @@ def format_report(findings: list[Finding], *, overridden: bool = False, skipped:
 
 def apply_health(settings, pack, plan, state, *, ticket=None, skip=None, run_anyway=None,
                  out=print, get: Getter | None = None, timeout: float = TIMEOUT,
-                 model_urls: list[tuple[str, str]] | None = None) -> int | None:
+                 model_urls: list[tuple[str, str]] | None = None, login_factory=None) -> int | None:
     """Run the Start health check. Returns an exit code to stop, or None to proceed."""
     opts = (getattr(state, "data", None) or {}).get("preflight_opts") or {}
     if skip is None:
@@ -532,6 +516,12 @@ def apply_health(settings, pack, plan, state, *, ticket=None, skip=None, run_any
         return None
     findings = run_health(settings, pack, plan, ticket=ticket, get=get, timeout=timeout,
                           model_urls=model_urls, state=state)
+    from .login_probe import run_login_probes       # opt-in per pack (preflight_login: true); [] otherwise
+    probes = run_login_probes(pack, plan, state, factory=login_factory)
+    if probes:
+        order = {"model": 0, "env": 1, "tracker": 2, "app": 3, "login": 4, "deploy": 5}
+        findings = sorted([*findings, *probes], key=lambda f: (0 if f.severity == "block" else 1,
+                                                               order.get(f.kind, 9), f.target))
     hard = blocks(findings)
     record = {"skipped": False, "findings": [f.as_dict() for f in findings],
               "blocked": bool(hard) and not run_anyway, "overridden": bool(hard) and run_anyway}

@@ -49,6 +49,9 @@ manual_login_apps: [portal]
 target_env_hint:
   fields: ["Environment", "Target environment", "QA environment"]
 error_markers: []
+# preflight_login: true    # optional: log in once per planned account at Start (read-only) so a broken account
+#                          # (e.g. its login backend is down) blocks the run in the first minute. Off until
+#                          # checked once on the laptop; apps in manual_login_apps are never probed.
 # deploy_probe:
 #   app: portal
 #   path: /

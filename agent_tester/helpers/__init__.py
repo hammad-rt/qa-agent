@@ -284,6 +284,8 @@ async def run_helper(info: HelperInfo, browser: McpBrowser, ctx: HelperContext, 
         outcome = "ok"
     except HelperError as e:
         out, outcome = {"error": str(e)}, f"helper error: {e}"
+        if getattr(e, "kind", ""):
+            out["error_kind"] = e.kind            # "environment": outage, not a credential problem
     if ctx.state is not None:
         ctx.state.log_action(case_id=ctx.case_id, app=ctx.app, tool=f"helper:{info.name}", args=params,
                              approval=approval, outcome=outcome)

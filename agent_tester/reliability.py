@@ -32,9 +32,10 @@ async def with_retries(fn, *, attempts: int = 4, base: float = 2.0, cap: float =
             await sleep(delay)
 
 
-def wait_for_model(max_wait: float | None = None, every: float = 10.0, sleep=time.sleep, probe=None) -> bool:
+def wait_for_model(max_wait: float | None = None, every: float = 10.0, sleep=time.sleep, probe=None, on_tick=None) -> bool:
     """After a connection error, wait until the model server answers again (LLM_OUTAGE_WAIT seconds, default 300).
-    Returns True once it answers, False if it stayed down."""
+    Returns True once it answers, False if it stayed down. on_tick(waited, max_wait) runs before each sleep
+    (a heartbeat for the run page); an error in it never stops the wait."""
     max_wait = float(os.environ.get("LLM_OUTAGE_WAIT", "300")) if max_wait is None else max_wait
     if probe is None:
         def probe():
@@ -54,6 +55,11 @@ def wait_for_model(max_wait: float | None = None, every: float = 10.0, sleep=tim
             pass
         if waited >= max_wait:
             return False
+        if on_tick:
+            try:
+                on_tick(waited, max_wait)
+            except Exception:  # noqa: BLE001
+                pass
         sleep(every)
         waited += every
 

@@ -106,6 +106,42 @@ def _cli_on(d: Path) -> bool:
     return b"agent_tester" in cmd
 
 
+def _orphaned(d: Path, st: dict | None = None) -> bool:
+    """state.json says running, but no job and no live agent_tester pid owns the run (killed, crashed, closed)."""
+    st = st if st is not None else (_read_json(d / "state.json", {}) or {})
+    return st.get("status") == "running" and not _live(d)
+
+
+def mark_paused(d: Path) -> dict:
+    """Turn an orphaned run into a paused one (resumable); never touches a live run."""
+    if _live(d):
+        return {"error": "this run is still going; stop it first", "status": 409}
+    from ..run_state import RunState
+    st = RunState(d)
+    if st.data.get("status") != "running":
+        return {"error": f"this run is {st.data.get('status', 'unknown')}, not orphaned", "status": 409}
+    st.checkpoint("marked paused: the run process was gone (orphaned)", status="paused")
+    try:
+        (d / "run.pid").unlink()
+    except OSError:
+        pass
+    return {"ok": True}
+
+
+def cancel_run(d: Path) -> dict:
+    """Ask a live terminal/other-process run to stop: SIGINT to the pid in run.pid, only when /proc shows
+    it is an agent_tester process. The run turns the interrupt into 'paused'."""
+    import signal
+    if not _cli_on(d):
+        return {"error": "no live agent_tester process owns this run", "status": 409}
+    pid = int((d / "run.pid").read_text().strip())
+    try:
+        os.kill(pid, signal.SIGINT)
+    except OSError as e:
+        return {"error": f"could not signal the run: {e}", "status": 409}
+    return {"ok": True}
+
+
 def _live(d: Path) -> bool:
     return _job_on(d.name) or _cli_on(d)
 
@@ -321,7 +357,8 @@ def run_summary(d: Path, *, jira_allow_post: bool | None = None) -> dict:
     return {"id": d.name, "task": task, "tracker": tracker_of(task), "sent": bool(st.get("tracker_comment")),
             "jira_allow_post": allow, "can_send_jira": can_send,
             "env": plan.get("env"),
-            "status": "running" if live else st.get("status", "unknown"), "cases": len(plan.get("cases") or []),
+            "status": "running" if live else ("orphaned" if st.get("status") == "running" else st.get("status", "unknown")),
+            "external": bool(live and not _job_on(d.name)), "cases": len(plan.get("cases") or []),
             "done": len(results), "counts": counts,
             "current": next((c.get("id") for c in plan.get("cases") or [] if c.get("id") not in results
                              and (not (st.get("mode") or {}).get("cases") or c.get("id") in (st.get("mode") or {}).get("cases"))), None) if live else None, "started": cps[0]["at"] if cps else None,
@@ -342,7 +379,12 @@ def run_detail(d: Path) -> dict:
             "compactions": st.get("compactions") or [], "case_ledgers": st.get("case_ledgers") or {},
             "action_log": (st.get("action_log") or [])[-400:], "shots": shots, "progress": progress,
             "reports": sorted(reports), "model": st.get("model"), "mode": st.get("mode"),
-            "prompt": cli_prompt(d)}
+            "prompt": cli_prompt(d), "usage": usage_summary(d / "trace.jsonl")}
+
+
+def usage_summary(p: Path) -> dict:
+    from ..usage_log import summarize
+    return summarize(p)
 
 
 def cli_prompt(d: Path) -> dict | None:
@@ -531,6 +573,18 @@ class Handler(BaseHTTPRequestHandler):
                     return self._send(200, {"ok": True})
                 if parts[3] == "guide":            # note for the agent; live → next model call; idle → next resume/rerun
                     r = save_guide(d, b.get("text", ""))
+                    return self._send(r.pop("status", 200) if "error" in r else 200, r)
+                if parts[3] == "cancel":           # SIGINT to a live terminal run (run.pid, agent_tester only)
+                    why = self._local_json()
+                    if why:
+                        return self._send(403, {"error": why})
+                    r = cancel_run(d)
+                    return self._send(r.pop("status", 200) if "error" in r else 200, r)
+                if parts[3] == "mark-paused":
+                    why = self._local_json()
+                    if why:
+                        return self._send(403, {"error": why})
+                    r = mark_paused(d)
                     return self._send(r.pop("status", 200) if "error" in r else 200, r)
                 if _live(d):
                     return self._send(409, {"error": "this run is still going; stop it first"})

@@ -6,7 +6,7 @@ from collections import Counter
 from .. import redact
 from . import bug_drafts as B
 
-ORDER = ("PASS", "FAIL", "PARTIAL", "BLOCKED", "NOT VERIFIED", "NOT VERIFIED (cache)", "SKIPPED", "AGENT INCOMPLETE")
+ORDER = ("PASS", "FAIL", "PARTIAL", "BLOCKED", "NOT VERIFIED", "NOT VERIFIED (cache)", "NOT TESTED", "SKIPPED", "AGENT INCOMPLETE")
 
 
 def results_comment(state, max_cases: int = 60) -> str:

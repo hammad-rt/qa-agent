@@ -16,6 +16,7 @@ ask_accounts_each_run: true
 apps:
   portal:
     label: Customer portal
+    aliases: [portal, customer portal]
     envs:
       staging: https://staging5.rolustech.com:4225/
       preprod: https://westeros.rolustech.com:44310/   # Redmine wiki Pre_Prod_Cardentials
@@ -27,6 +28,7 @@ apps:
         password_env: SAVO_STAGING_PORTAL_PASSWORD
   crm:
     label: CRM (SuiteCRM)
+    aliases: [CRM, SuiteCRM]
     envs:
       staging: https://staging5.rolustech.com:4220/
       preprod: https://staging5.rolustech.com:44360/   # Redmine wiki Pre_Prod_Cardentials
@@ -102,6 +104,11 @@ helpers:
   crm_add_parcel:       {path: null, fields: {}, submit_label: null, success_text: null, read_labels: []}
   crm_ship_parcel:      {path: null, fields: {}, submit_label: null, success_text: null, read_labels: []}
 
+# Record tokens that may appear in a ticket or plan. They are candidates only and are
+# never copied into learned.md; the code re-checks each one against the case's needs.
+record_candidates:
+  pattern: "\\b[A-Z]{1,3}\\d{3,}\\b"
+
 # Data preparation, every environment (test client only; card pay OK on staging/preprod/local;
 # production never pays; M-Pesa needs an explicit phone):
 # before a matching case, find a usable record or create one, then check it on the portal.
@@ -111,7 +118,7 @@ data_prep:
     when:
       areas: [rewards, portal]        # portal-area cases (B1, B3, B12, B15, B16) open an invoice too
       any: ["shipping[- ]only", "pay by card", "stripe", "abandon", "invoice", "order-[a-z]+"]
-      none: ["buy ?& ?ship", "\\bKES\\b", "shilling"]
+      none: ["buy ?& ?ship", "\\bKES\\b", "shilling", "(remove|delete|edit).{0,60}(tracking|parcel)|(tracking|parcel).{0,60}(remove|delete)"]
     app: crm
     client_login_app: portal          # the portal login picked at the start is the only CRM contact identity
     record_hint: the CRM record id from the page URL, the record=... part
@@ -154,7 +161,7 @@ data_prep:
     when:
       areas: [rewards, portal]        # portal-area cases (B1, B3, B12, B15, B16) open an invoice too
       any: ["\\bKES\\b", "shilling"]
-      none: ["buy ?& ?ship"]
+      none: ["buy ?& ?ship", "(remove|delete|edit).{0,60}(tracking|parcel)|(tracking|parcel).{0,60}(remove|delete)"]
     app: crm
     client_login_app: portal          # the portal login picked at the start is the only CRM contact identity
     record_hint: the CRM record id from the page URL, the record=... part
@@ -265,6 +272,63 @@ data_prep:
       Earn rewards: take a QA-AGENT TEST shipping-only order of {client}, pay it on the portal with the Stripe test
       card from the Payments facts (staging/preprod/local, 4242). Never pay on production. Then move it to "Order Delivered" in the CRM so 5% is earned.
       Repeat until Current Rewards is enough, then record_value('wallet_ready', '<Current Rewards>').
+
+  - id: shipping_only_tracking_rows
+    record_type: order
+    needs: "a Shipping Only order of the test client with 2 or more parcels that are not received"
+    state:
+      kind: shipping_only
+      min_parcels: 2
+      parcel_status: not_received
+    when:
+      all:
+        - "\\btracking\\b|\\bparcels?\\b"
+        - "\\b(remove|delete|edit)\\b"
+      none: ["buy ?& ?ship"]
+    app: crm
+    client_login_app: portal
+    record_hint: the record id from the page URL, the record=... part
+    value: test_order
+    min_count: 2
+    modifies: true
+    baseline_values: [declared, protection, grand_total]
+    forbid_unless_case:
+      - pattern: "(?i)savo express|\\bexpress order\\b"
+        unless: ["(?i)savo express", "(?i)\\bexpress\\b"]
+        reason: "a Savo Express order is not created unless the ticket under test is about Express"
+    find: >-
+      Find a Shipping Only order of the test client {client} that has 2 or more parcels (packages)
+      which are not received yet, so their tracking rows can still be edited or removed. Search the
+      list; do not open only one remembered number. If the list or search returns zero matches, this
+      is not found. If the search cannot be run (error, empty page, or a login screen), report that
+      the search failed. A number named in the ticket is only a candidate: check its type, status,
+      parcel count and received state, and leave it alone if it does not match. Do not edit it to
+      make it fit.
+    create: >-
+      CREATE as a separate setup, through the normal flows only. Do not edit parcel fields on an
+      existing order and do not change the database directly. On the portal, place a new Shipping
+      Only order (not Buy & Ship, and not Express) as the test client {client}, with "QA-AGENT TEST"
+      in the description, and two or more packages. Then in the CRM, for each package use Add
+      Package / Add Item with weight, dimensions and a value, set the line item Received, and Ship
+      Parcel. Leave the parcels in a state where tracking rows can still be removed (not a later
+      terminal state that locks the row). Never pay with M-Pesa; if a card is needed, use only the
+      Stripe test card from the Payments facts, never a real card, and never on production. Never
+      create a Savo Express order. When it is done, read the record back; it only counts if it still
+      matches this requirement (2 or more parcels that are not received). If the UI has no way to
+      add a package for this order type, stop and report that it cannot be produced through the UI.
+    verify:
+      app: portal
+      min_count: 2
+      baseline_values: [declared, protection, grand_total]
+      text: >-
+        Open the order {value} (or its record {record}) on the portal Edit Tracking page, or the
+        CRM parcel list if that is the screen the case uses. Confirm it is a Shipping Only order,
+        count the parcels or tracking rows that are not received and can still be removed or
+        edited, and record that count as {value}_count. It is usable only when that count is 2 or
+        more and the type, status and received state match. Also record the starting Declared,
+        Protection and Grand Total numbers (as declared, protection, grand_total) before any
+        change. If the type or state does not match, say no and which part differs. Do not add,
+        delete or edit rows during this check.
 
 # Each app's stack: testers call lookup_docs for these when a screen or workflow is unfamiliar (cached in docs/).
 stack:

@@ -45,5 +45,5 @@ Coordinator is **plain code**, not ADK. Offline tests must run without ADK/Playw
 
 ## Verdicts
 
-`PASS|FAIL|PARTIAL|BLOCKED|NOT VERIFIED|NOT VERIFIED (cache)|SKIPPED|AGENT INCOMPLETE` — see `core/core-testing-spec.md`.
+`PASS|FAIL|PARTIAL|BLOCKED|NOT VERIFIED|NOT VERIFIED (cache)|NOT TESTED|SKIPPED|AGENT INCOMPLETE` — see `core/core-testing-spec.md`.
 `AGENT INCOMPLETE` = agent limit, not an app bug.

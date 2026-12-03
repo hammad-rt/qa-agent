@@ -25,11 +25,17 @@ class DataPrep(unittest.TestCase):
         self.assertIsNone(data_prep.matching_rule(case("x", area="orders"), RULES))
 
     def test_reuse_until_consumed(self):
-        st = State(); st.data["prep"] = {"o": {"value": "A1142", "consumed": False}}
-        self.assertIsNone(data_prep.ensure_data(SimpleNamespace(env="prod"), case("a"), st, {}, RULES))
-        self.assertEqual(st.values["test_order"]["value"], "A1142")
-        data_prep.after_case(case("then complete payment"), st, RULES)
-        self.assertTrue(st.data["prep"]["o"]["consumed"])
+        # A cached record is only a candidate: without a verify step it is not
+        # reused blindly, and a tester is required to find or create.
+        st = State(); st.data["prep"] = {"o": {"value": "CACHED", "consumed": False}}
+        r = data_prep.ensure_data(SimpleNamespace(env="staging", requirements=[]), case("a"), st, {}, RULES)
+        self.assertEqual(r.verdict, "BLOCKED")
+        self.assertNotIn("test_order", st.values)
+        # After a record is accepted, consume still marks it used.
+        st2 = State(); st2.data["prep"] = {"o": {"value": "CACHED", "consumed": False, "created_this_run": True}}
+        st2.values["test_order"] = {"value": "CACHED", "source": "prep/o"}
+        data_prep.after_case(case("then complete payment"), st2, RULES)
+        self.assertTrue(st2.data["prep"]["o"]["consumed"])
 
     def test_client_label_run_email_only(self):
         self.assertIsNone(data_prep.client_label(None, None))

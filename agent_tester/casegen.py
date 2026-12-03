@@ -5,6 +5,7 @@ result quotes a real source, flags uncovered limits, asks the user what the task
 lets the user drop or add cases at the plan gate, and posts the cases back to Redmine only after approval."""
 from __future__ import annotations
 
+import os
 import re
 
 from .models import PlannedCase, Step, TestPlan
@@ -80,7 +81,42 @@ def coverage_notes(plan: TestPlan, task_text: str) -> list[str]:
     if plan.cases and not any(re.search(r"invalid|wrong|empty|missing|negative|error|not allowed|reject", c.title + c.expected, re.I)
                               for c in plan.cases):
         notes.append("no case checks invalid or missing input")
+    if os.environ.get("TESTER_CHECKLISTS", "1").strip().lower() not in ("0", "false", "no", "off"):
+        notes += path_notes(plan, task_text)
     return notes
+
+
+# (what the task talks about, what a case would say if it covered it, the hint). Soft hints only: nothing is added
+# to the plan, and they appear only when cases are generated (a given cases file is never second-guessed).
+_PATHS = [
+    (r"currenc|convert|quantity|\bqty\b|recalculat|calculated|derived|toggle|\bedit",
+     r"re-?save|reopen|round.?trip|revert|change it back|switch back|back to|again",
+     "the task changes a value that other values depend on, but no case changes it back, re-saves, reopens and compares"),
+    (r"\busd\b|companion|paired|both (?:fields|amounts)|\bcost\b.*\busd\b",
+     r"agree|match|same|equal|consistent",
+     "the task has a value with a companion field, but no case checks that the two agree on every screen"),
+    (r"panel|dropdown|popover|picker|modal|drawer|\bchange\b link|edit link|suggestion|menu",
+     r"overlay|float|anchor|push|reflow|shift|moves?",
+     "the task opens a panel or menu, but no case checks it floats over the page instead of pushing content down"),
+    (r"mobile|responsive|breakpoint|tablet|viewport|design|layout|figma",
+     r"width|mobile|tablet|breakpoint|\b(?:320|375|414|768|1024|1280|1440|1920)\b|viewport",
+     "the task has a layout or design, but no case checks it at other screen widths"),
+    (r"\bform\b|input|field|button|checkbox|select",
+     r"hover|focus|disabled|keyboard|\btab\b|label",
+     "the task has controls, but no case checks their states or keyboard use (hover, focus, disabled, tab order)"),
+]
+
+
+def path_notes(plan: TestPlan, task_text: str, cap: int = 4) -> list[str]:
+    """Hints for paths a generated plan does not cover yet: re-entry, paired fields, overlay vs reflow, widths, states."""
+    if not plan.cases:
+        return []
+    case_text = " ".join(c.title + " " + c.expected + " " + " ".join(s.text for s in c.steps) for c in plan.cases)
+    out = []
+    for touches, covers, hint in _PATHS:
+        if re.search(touches, task_text or "", re.I) and not re.search(covers, case_text, re.I):
+            out.append(hint)
+    return out[:cap]
 
 
 def ask_case_questions(plan: TestPlan, input_fn=None, out=print) -> list[dict]:

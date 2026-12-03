@@ -30,6 +30,13 @@ def _static(s: str):
 PLAN_BATCH = int(__import__("os").environ.get("PLAN_BATCH", "5"))   # cases per planner answer for long lists
 
 
+def _gen_text(task_text: str) -> str:
+    """The case-writing rules plus the QA checklists that fit this task (none when TESTER_CHECKLISTS=0)."""
+    from ..facts_pick import core_checklists
+    cl = core_checklists(task_text, limit=2500)
+    return prompts.GENERATE + (f"\nChecklists that fit this task (prompts for paths to cover, not expected results):\n{cl}\n" if cl else "")
+
+
 async def plan_in_batches(settings, pack, task_text: str, task_id: int, env: str, ids: list[str], repair: bool = True,
                           **kw) -> TestPlan:
     """A long case list (a cases file) is planned a few cases at a time, so one answer never has to hold them all;
@@ -75,7 +82,7 @@ async def plan_task(settings: Settings, pack, task_text: str, task_id: int, env:
     planner = build_planner(settings, pack, env)
     reviewer = build_reviewer(settings, (f"(This plan covers ONLY cases {only_case}. Do not report the task's other "
                                          f"cases as missing.)\n\n" if only_case else "") + task_text)
-    ask = f"Task #{task_id}:\n{task_text}\n\n" + (f"Saved lessons for this project (apply them, cite ids in inferred_source):\n{lessons}\n\n" if lessons else "") + (f"Plan ONLY these cases: {only_case}.\n" if only_case else "") + (prompts.GENERATE if generate else "") + (
+    ask = f"Task #{task_id}:\n{task_text}\n\n" + (f"Saved lessons for this project (apply them, cite ids in inferred_source):\n{lessons}\n\n" if lessons else "") + (f"Plan ONLY these cases: {only_case}.\n" if only_case else "") + (_gen_text(task_text) if generate else "") + (
         "\nUser answers at the plan gate (binding):\n" + "\n".join(f"- {k}: {v}" for k, v in answers.items()) + "\n"
         if answers else "")
     feedback = ""

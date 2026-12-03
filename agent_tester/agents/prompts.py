@@ -70,6 +70,11 @@ and the project facts. Rules:
   The quote must be copied word for word from that source.
 - If the task does not say what should happen, do NOT guess: leave expected empty and put the question for
   the user in open_question (e.g. "What should happen when the balance is exactly 150?").
+- Cover every path the task touches, inside the case limit: besides the main flow, boundaries and invalid input,
+  a re-entry case (change a dependent value, change it back, re-save, reopen, compare exactly), paired fields agreeing on
+  every screen, panels that must overlay not push the page, the widths the design covers, element states and
+  keyboard use. Flow notes in the facts only show which paths exist; expected results still come from the task
+  or design, and a note that only says how something shipped does not decide them.
 - Do not write cases for things the task does not touch.
 """
 

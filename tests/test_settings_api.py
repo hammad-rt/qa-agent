@@ -274,9 +274,11 @@ class SendButtonGating(Base):
     def test_summary_tells_the_page_when_to_show_the_button(self):
         d = self.make_run("DEMO-7")
         s = json.loads(self.call("GET", "/api/runs")[1])[0]
-        self.assertEqual((s["tracker"], s["sent"]), ("jira", False))
+        self.assertEqual((s["tracker"], s["sent"], s["can_send_jira"], s["jira_allow_post"]),
+                         ("jira", False, False, False))
         r = self.make_run(186160)
         self.assertEqual(S.run_summary(r)["tracker"], "redmine")
+        self.assertFalse(S.run_summary(r)["can_send_jira"])
 
     def test_refused_while_switch_off(self):
         code, r, started = self.start_send(self.make_run("DEMO-7"))

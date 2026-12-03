@@ -290,7 +290,13 @@ def _read_json(p: Path, default=None):
         return default
 
 
-def run_summary(d: Path) -> dict:
+def _jira_allow_post() -> bool:
+    """JIRA_ALLOW_POST through the central settings accessor (file > env/.env > default off)."""
+    from ..config import env_flag
+    return env_flag("JIRA_ALLOW_POST")
+
+
+def run_summary(d: Path, *, jira_allow_post: bool | None = None) -> dict:
     st = _read_json(d / "state.json", {}) or {}
     plan = st.get("plan") or {}
     results = st.get("results") or {}
@@ -302,7 +308,11 @@ def run_summary(d: Path) -> dict:
     cps = st.get("checkpoints") or []
     live = _live(d)
     task = plan.get("task_id") or task_of_run(d.name)
+    is_jira = tracker_of(task) == "jira"
+    allow = _jira_allow_post() if jira_allow_post is None else jira_allow_post
+    can_send = bool(is_jira and allow and results and not st.get("tracker_comment"))
     return {"id": d.name, "task": task, "tracker": tracker_of(task), "sent": bool(st.get("tracker_comment")),
+            "jira_allow_post": allow, "can_send_jira": can_send,
             "env": plan.get("env"),
             "status": "running" if live else st.get("status", "unknown"), "cases": len(plan.get("cases") or []),
             "done": len(results), "counts": counts,
@@ -405,7 +415,8 @@ class Handler(BaseHTTPRequestHandler):
             if parts == ["api", "runs"]:
                 ds = sorted((d for d in RUNS.iterdir() if d.is_dir() and not d.name.startswith(".")),
                             key=run_sort_key, reverse=True) if RUNS.exists() else []
-                return self._send(200, [run_summary(d) for d in ds[:100]])
+                allow = _jira_allow_post()
+                return self._send(200, [run_summary(d, jira_allow_post=allow) for d in ds[:100]])
             if parts == ["api", "version"]:
                 return self._send(200, {"stale": code_stale()})
             if parts == ["api", "jobs"]:

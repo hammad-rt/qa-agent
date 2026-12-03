@@ -5,7 +5,11 @@ PLANNER = """You plan QA test runs for a Redmine task. Output ONLY JSON matching
 Shape (use exactly these field names; omit fields you don't need, they have defaults):
 {{"task_id": 123, "cases": [
   {{"id": "TC1", "title": "short title", "type": "ui|cross|numeric|setup|admin|not_ui", "area": "checkout",
-   "preconditions": ["..."], "depends_on": [], "expected": "the task's expected result",
+   "preconditions": ["..."],
+   "data_requirements": [{{"id": "pack_rule_id", "record_type": "order",
+       "state": {{"kind": "standard", "min_parcels": 2, "parcel_status": "open"}},
+       "text": "an order of the required type with 2 open parcels"}}],
+   "depends_on": [], "expected": "the task's expected result",
    "evidence_required": ["screenshot of ..."], "values_to_record": ["balance_before"],
    "steps": [
      {{"text": "Log in to the web app as the customer", "app": "web", "inferred": true,
@@ -48,6 +52,9 @@ Rules:
     account.<app>.<role>    (login with a role)
     data.<name>             (test data, e.g. data.account_balance_100)
   The fixed code resolves them; do not guess values.
+- data_requirements: the record each case needs and the state it must be in (type, status,
+  counts, received state). Use a pack data_prep rule `id` when one fits. An order named in
+  the task is only a candidate, never a given. Do not put record ids, hosts or amounts here.
 - preapprovable_actions: action types this run will repeat (only from the list above).
 
 Environment: {env}

@@ -334,7 +334,7 @@ def _run_plan(plan: TestPlan, state: RunState, testers: dict[str, Tester], judge
             if result is None:
                 result = _run_case(plan, case, state, testers, judge, max_retries, manual_login,
                                    manual_login_apps, memory=memory)
-                after_case(case, state, data_prep or [])
+                after_case(case, state, data_prep or [], result)
         finally:
             TRACE_CASE.reset(tok)
         _mark_reproduced(state, result)

@@ -28,6 +28,7 @@ def scrub(text: str) -> str:
     t = re.sub(r"(record|id|order_id|invoice_id)=[^&\s]+", r"\1=<id>", t, flags=re.I)
     t = re.sub(r"/\d{2,}(?=/|$|\?)", "/<id>", t)
     t = re.sub(r"\b[A-Z]{1,3}\d{3,}\b", "<a record>", t)
+    t = re.sub(r"\b(?=[A-Z0-9-]*\d)(?=[A-Z0-9-]*[A-Z])[A-Z0-9-]{9,}\b|\b\d{7,}\b", "<a number>", t)   # tracking / order numbers
     t = re.sub(r"https?://[^/\s]+", "", t)      # host differs per env; keep the path
     return re.sub(r"\s+", " ", t).strip()
 

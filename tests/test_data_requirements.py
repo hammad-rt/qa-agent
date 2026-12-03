@@ -435,3 +435,40 @@ class E2EStub(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class AuditFixTests(unittest.TestCase):
+    def _sr(self, notes="", **values):
+        return SimpleNamespace(values=values, notes=notes)
+
+    def test_real_no_results_text_is_not_found_not_a_record(self):
+        for t in ("No results found", "no orders found", "0 results", "No matching records"):
+            self.assertEqual(D.classify_find(self._sr(test_order=t), "test_order"), "not_found", t)
+
+    def test_failure_on_record_beats_not_found_status(self):
+        sr = self._sr(test_order="search_failed: login screen", test_order_find="not_found")
+        self.assertEqual(D.classify_find(sr, "test_order"), "search_failed")
+
+    def test_found_without_record_and_notes_only_are_search_failed(self):
+        self.assertEqual(D.classify_find(self._sr(test_order_find="found"), "test_order"), "search_failed")
+        self.assertEqual(D.classify_find(self._sr("No records found"), "test_order"), "search_failed")
+
+    def test_pack_create_text_that_forbids_mpesa_is_not_refused_on_staging(self):
+        cfg = yaml.safe_load(Path(D.__file__).resolve().parents[1].joinpath("packs/savostore/pack.yaml").read_text())
+        rule = next(r for r in cfg["data_prep"] if r["id"] == "shipping_only_tracking_rows")
+        self.assertIsNone(D.create_refused(SimpleNamespace(env="staging"), None, rule))
+        self.assertIn("not allowed", D.create_refused(SimpleNamespace(env="prod"), None, rule))
+        self.assertIn("M-Pesa", D.create_refused(SimpleNamespace(env="staging"), None,
+                                                 {"create": "Pay with M-Pesa on the checkout."}))
+
+    def test_purge_drops_rejected_record_from_values(self):
+        st = SimpleNamespace(values={"test_order": {"value": "A1186"}, "test_order_ok": {"value": "no"},
+                                     "declared": {"value": 1}, "other": {"value": 2}})
+        D._purge_prep_values(st, _rule())
+        self.assertEqual(list(st.values), ["other"])
+
+    def test_recipe_scrub_covers_order_and_tracking_shapes(self):
+        from agent_tester import learned
+        out = learned.scrub("click 'Track 1Z999AA10123456784' order A1186 and 940011189922")
+        for bad in ("1Z999AA10123456784", "A1186", "940011189922"):
+            self.assertNotIn(bad, out)

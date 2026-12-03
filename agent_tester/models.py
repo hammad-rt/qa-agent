@@ -42,7 +42,7 @@ class DataRequirement(BaseModel):
     Record identities (order numbers, hosts) are never stored here."""
     id: str                           # pack data_prep rule id, or a planner-given name
     record_type: str = "record"       # e.g. "order", "quote"
-    state: dict[str, str | int | float | bool] = Field(default_factory=dict)
+    state: dict[str, str | int | float | bool | None] = Field(default_factory=dict)
     text: str = ""                    # human-readable requirement, used in BLOCKED notes
 
 

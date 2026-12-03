@@ -22,6 +22,7 @@ _PHONE_HINT = re.compile(
     r"|(?<!\d)(\+?\d{10,15})(?!\d)")
 _NO_PAY_ENVS = frozenset({"production", "prod"})
 _NO_PAY_HINT = re.compile(r"(?i)do not pay|don't pay|never pay")
+_NEGATED = re.compile(r"(?i)\b(never|do not|don't|must not|no|without|not)\b")
 
 
 def _blob_text(value) -> str:
@@ -153,7 +154,8 @@ def matching_rules(case, rules: list[dict]) -> list[dict]:
 # "not found" (create may run). An error, empty page or login screen is an
 # environment problem: no create.
 _FIND_NONE = re.compile(
-    r"(?i)^\s*(none|not[_\s-]*found|no match(?:es)?|0 matches|zero matches|nothing)\s*$")
+    r"(?i)^\s*(none|not[_\s-]*found|nothing|(?:0|zero|no)\s+(?:matching\s+)?(?:matches|results?|records?|orders?|rows?)"
+    r"(?:\s+found)?)\W*$")
 _FIND_FAILED = re.compile(
     r"(?i)search[ _-]*failed|empty page|blank page|login (?:page|screen)|sign[ -]?in|"
     r"captcha|can'?t contact|cannot contact|timed? out|\b503\b|\b502\b|\b500\b|"
@@ -167,6 +169,9 @@ def classify_find(sr, value: str) -> str:
         return "search_failed"
     values = sr.values or {}
     explicit = str(values.get(f"{value}_find") or "").strip()
+    raw0 = str(values.get(value) or "").strip()
+    if re.match(r"(?i)search[ _-]*failed", raw0) and not re.match(r"(?i)found\b", explicit):
+        return "search_failed"          # a failure the tester wrote on the record is never overridden by not_found
     if explicit:
         m = _FIND_STATUS.match(explicit)
         if m:
@@ -175,7 +180,7 @@ def classify_find(sr, value: str) -> str:
                 return "not_found"
             if "fail" in kind:
                 return "search_failed"
-            return "found"
+            return "found" if not _is_none(values.get(value)) else "search_failed"   # "found" with no record is not a search result
         if _FIND_FAILED.search(explicit):
             return "search_failed"
         if _FIND_NONE.match(explicit):
@@ -194,9 +199,7 @@ def classify_find(sr, value: str) -> str:
     blob = f"{raw}\n{notes}"
     if _FIND_FAILED.search(blob):
         return "search_failed"
-    if _FIND_NONE.search(notes) or re.search(r"(?i)zero matches|0 matches|no (?:rows|results|records|orders)", notes):
-        return "not_found"
-    return "search_failed"
+    return "search_failed"          # no recorded status and no value: never read free text as "nothing matched"
 
 
 def requirement_text(rule: dict, req=None) -> str:
@@ -281,7 +284,9 @@ def create_refused(plan, case, rule: dict) -> str | None:
     if env in _NO_PAY_ENVS:
         return (f"test data missing: {needs}: create is not allowed on {plan.env}")
     create = rule.get("create") or ""
-    if _MPESA.search(create) and not rule.get("allow_mpesa"):
+    # a sentence that only forbids M-Pesa ("Never pay with M-Pesa") is not a request to use it
+    asks = [x for x in re.split(r"(?<=[.;\n])\s+", create) if _MPESA.search(x) and not _NEGATED.search(x)]
+    if asks and not rule.get("allow_mpesa"):
         return (f"test data could not be created: {needs}: this setup will not use M-Pesa")
     return None
 
@@ -360,9 +365,10 @@ def ensure_data(plan, case, state, testers: dict, rules: list[dict]) -> CaseResu
     for req in reqs:
         rule = rule_for_requirement(req, rules)
         if rule is None:
-            why = requirement_text({"needs": getattr(req, "text", None) or getattr(req, "id", "the required test data")})
-            return CaseResult(case_id=case.id, verdict="BLOCKED", expected=case.expected,
-                              note=f"test data missing: {why}")
+            # A planner-named need with no pack rule cannot be found, created or checked by code, so it
+            # must not block the case: record it and let the tester work with what the case says.
+            state.checkpoint(f"data prep: no pack rule for planner requirement {getattr(req, 'id', '?')}; not checked by code")
+            continue
         r = _ensure_one(plan, case, state, testers, rule, req=req)
         if r is not None:
             return r
@@ -585,12 +591,27 @@ def _harvest_baseline(rule: dict, values: dict | None) -> dict:
     return out
 
 
+def _purge_prep_values(state, rule: dict) -> None:
+    """Drop every run value a prep turn recorded for this rule (record numbers, find/ok/count answers,
+    baselines). Only a verified record is put back, by _accept. This keeps a rejected or remembered
+    number out of values_so_far, so a later case cannot reuse it unverified."""
+    value = rule["value"]
+    names = {value, f"{value}_record", f"{value}_find", f"{value}_ok", f"{value}_count"}
+    names |= set((rule.get("verify") or {}).get("baseline_values") or rule.get("baseline_values") or [])
+    names |= set(rule.get("extra_values") or [])
+    for n in list(state.values):
+        if n in names or n.startswith(f"{value}_baseline_"):
+            state.values.pop(n, None)
+
+
 def _ensure_one(plan, case, state, testers: dict, rule: dict, req=None) -> CaseResult | None:
     store = state.data.setdefault("prep", {})
     key, value = rule["id"], rule["value"]
     needs = requirement_text(rule, req)
+    _purge_prep_values(state, rule)       # a previous case's number is a candidate to re-verify, never a value
 
     def blocked(why, *, verdict="BLOCKED", env=False):
+        _purge_prep_values(state, rule)
         return _blocked_result(plan, case, state, rule, why, verdict=verdict, env=env)
 
     if rule.get("envs") and plan.env not in rule["envs"]:
@@ -659,6 +680,7 @@ def _ensure_one(plan, case, state, testers: dict, rule: dict, req=None) -> CaseR
                 return kept
             rejected.append({"value": cand, "why": why or verdict or "does not match the requirement"})
             used.append(cand)
+            _purge_prep_values(state, rule)
             state.checkpoint(f"data prep {key}: a named or remembered record did not match; "
                              "it will not be edited; moving on to find or create")
     elif candidates and not rule.get("verify"):
@@ -696,9 +718,11 @@ def _ensure_one(plan, case, state, testers: dict, rule: dict, req=None) -> CaseR
             rec, record = rec_of(sr)
             if not _usable(rule, rec, used):
                 rec = record = None
+                _purge_prep_values(state, rule)
             elif modifies and not _is_this_run_record(state, rec, record, False):
                 state.checkpoint(f"data prep {key}: found a shared record; this case would change it, so it is left alone")
                 rec = record = None
+                _purge_prep_values(state, rule)
             elif rule.get("verify"):
                 verdict, why, vvals = _verify(plan, case, state, testers, rule, rec, record, key)
                 if verdict == "yes":
@@ -713,6 +737,7 @@ def _ensure_one(plan, case, state, testers: dict, rule: dict, req=None) -> CaseR
                     rejected.append({"value": rec, "why": why or verdict})
                     used.append(rec)
                     rec = record = None
+                    _purge_prep_values(state, rule)
             else:
                 created = _is_this_run_record(state, rec, record, False)
         # not_found -> create below
@@ -779,6 +804,7 @@ def _ensure_one(plan, case, state, testers: dict, rule: dict, req=None) -> CaseR
             rejected.append({"value": rec, "why": last_why})
             used.append(rec)
             rec = record = None
+            _purge_prep_values(state, rule)
             continue
         _remember_created(state, rec, record)
         _accept(state, case, rule, key, value, rec, record, True, baseline)
@@ -818,7 +844,6 @@ def commit_prep_recipes(state, case, result=None) -> None:
         acts = [a for a in log if a.get("case_id") == f"PREP-{key}-create"]
         if acts and app and learned.record_recipe(state.data.get("pack_root"), area, app, what, acts):
             state.checkpoint(f"data prep {key}: saved the create recipe after the case passed (ids as placeholders)")
-            return
 
 
 def _verify(plan, case, state, testers, rule, rec, record, key) -> tuple[str, str, dict]:

@@ -177,5 +177,18 @@ class CacheProofE2E(unittest.TestCase):
             self.assertNotIn("cache_proof", st.data)
 
 
+class VerdictLiteralWiring(unittest.TestCase):
+    def test_extractor_reads_cache_verdict(self):
+        from agent_tester.evals.extract import _HEAD, normalize_verdict
+        m = _HEAD.match("TC1 - Badge shows after deploy  NOT VERIFIED (cache)  stale js")
+        self.assertEqual(m.group(3), "NOT VERIFIED (cache)")
+        self.assertEqual(normalize_verdict("NOT VERIFIED (cache)"), "NOT VERIFIED (cache)")
+        self.assertEqual(normalize_verdict("NOT VERIFIED"), "NOT VERIFIED")
+
+    def test_judge_prompt_does_not_offer_cache_verdict(self):
+        from agent_tester.agents import prompts
+        self.assertNotIn("NOT VERIFIED (cache)", prompts.JUDGE)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -9,7 +9,7 @@ from pathlib import Path
 from ..redact import redact
 
 VERDICTS = ["AGENT INCOMPLETE", "NOT VERIFIED (cache)", "NOT VERIFIED", "PARTIAL", "BLOCKED", "SKIPPED", "PASS", "FAIL"]
-_HEAD = re.compile(r"^\s*([A-Z]{1,2}\d{1,3}|Master)\s+-\s+(.+?)\s{2,}(PASS|FAIL|PARTIAL|BLOCKED|NOT VERIFIED \(cache\)|NOT VERIFIED|SKIPPED)\b(.*)$")
+_HEAD = re.compile(r"^\s*([A-Z]{1,2}\d{1,3}|Master)\s+-\s+(.+?)\s{2,}(PASS|FAIL|PARTIAL|BLOCKED|NOT VERIFIED \(cache\)|NOT VERIFIED|SKIPPED)(?!\w)(.*)$")
 _HEAD_NOVERDICT = re.compile(r"^\s*([A-Z]{1,2}\d{1,3})\s+-\s+(\S.+?)\s*$")
 _FIELD = re.compile(r"^\s*(Steps|performed|Expected|Actual|Result)\b\s*(.*)$")
 _TASK = re.compile(r"^\s*Task\s+#(\d+)")
@@ -25,7 +25,9 @@ def pdf_text(pdf: Path) -> str:
 
 def normalize_verdict(text: str) -> str:
     """'PASS (flow) / FAIL (final W = L - U)' has two verdicts: the case is PARTIAL. 'FAIL (CRITICAL)' is FAIL."""
-    found = [v for v in VERDICTS if re.search(rf"\b{v}\b", text or "")]
+    found = [v for v in VERDICTS if re.search(rf"(?<!\w){re.escape(v)}(?!\w)", text or "")]
+    if "NOT VERIFIED (cache)" in found:      # the longer literal also contains NOT VERIFIED
+        found.remove("NOT VERIFIED")
     if len(found) > 1 and not (set(found) <= {"FAIL"}):
         return "PARTIAL"
     return found[0] if found else "NOT VERIFIED"

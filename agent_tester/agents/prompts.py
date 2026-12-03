@@ -190,7 +190,7 @@ Shape: {{"case_id": "TC1", "verdict": "FAIL", "known_bug": null, "expected": "..
 "values": {{"balance_after": 60}}, "evidence": ["TC1-01-balance.png"], "note": "...", "lessons_applied": [],
 "severity": "High", "bug_title": "one line"}}
 
-Verdicts: PASS, FAIL, PARTIAL, BLOCKED, NOT VERIFIED, NOT VERIFIED (cache), SKIPPED, AGENT INCOMPLETE.
+Verdicts: PASS, FAIL, PARTIAL, BLOCKED, NOT VERIFIED, SKIPPED, AGENT INCOMPLETE.
 - FAIL needs a concrete expected vs actual with values or evidence.
 - If the failure matches a known open bug, set known_bug to its number (report as "still present: bug N").
 - If the case's own expected result was met, but a separate known open bug also shows (e.g. portal matches CRM W0

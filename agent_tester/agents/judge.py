@@ -115,6 +115,10 @@ def make_judge(settings: Settings, pack, memory=None):
                 data["known_bug"] = int(kb) if kb.isdigit() else None
             if isinstance(data.get("verdict"), str):
                 data["verdict"] = data["verdict"].strip().upper().replace("_", " ")
+                # NOT VERIFIED (cache) is set only by code (cache_proof); a model that
+                # copies it gets plain NOT VERIFIED instead of a validation failure.
+                if data["verdict"].startswith("NOT VERIFIED"):
+                    data["verdict"] = "NOT VERIFIED"
             data.setdefault("expected", brief.get("expected", ""))
             return CaseResult.model_validate(data)
 

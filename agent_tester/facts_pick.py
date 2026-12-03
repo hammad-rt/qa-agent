@@ -57,3 +57,39 @@ def safety_rules_text(pack) -> str:
         if text:
             lines.append(f"- {text}")
     return "\n".join(lines)
+
+
+def checklists(text: str, case_text: str, limit: int = 3000) -> str:
+    """Core QA checklists (core/qa-checklists.md) that fit one case: a section is picked when a word on its
+    'Triggers:' line appears in the case text. Most hits first, up to `limit` characters, whole sections only."""
+    want = {w.lower() for w in re.findall(r"[A-Za-z][A-Za-z0-9&-]{1,}", case_text or "")}
+    low = (case_text or "").lower()
+    scored = []
+    for i, (head, body) in enumerate(sections(text)):
+        m = re.search(r"^Triggers:\s*(.+)$", body, re.M)
+        if not m:
+            continue
+        hits = sum(1 for t in (x.strip().lower() for x in m.group(1).split(",")) if t and (
+            (" " in t and t in low) or t in want))
+        if hits:
+            scored.append((-hits, i, re.sub(r"^Triggers:.*\n?", "", body, count=1, flags=re.M).strip()))
+    picked, used = [], 0
+    for _, i, body in sorted(scored):
+        if used + len(body) > limit:
+            continue
+        picked.append((i, body))
+        used += len(body)
+    return "\n\n".join(b for _, b in sorted(picked))
+
+
+def core_checklists(case_text: str, limit: int = 3000) -> str:
+    """The checklists for this case, or "" when off (TESTER_CHECKLISTS=0) or the file is missing."""
+    import os
+    from pathlib import Path
+    if os.environ.get("TESTER_CHECKLISTS", "1").strip().lower() in ("0", "false", "no", "off"):
+        return ""
+    try:
+        text = (Path(__file__).resolve().parents[1] / "core" / "qa-checklists.md").read_text()
+    except OSError:
+        return ""
+    return checklists(text, case_text, limit)

@@ -149,6 +149,14 @@ TESTER = """You are the tester for the {app_label} app ({base_url}) on {env}. Do
 - Never type or reveal passwords. To log in without a CAPTCHA, call run_helper("login_form", '{{"account": "<pack account>"}}'); code types the password from .env. It handles a plain reCAPTCHA checkbox itself; call needs_manual_login only if it reports a picture puzzle.
 - When a UI map / recipe is injected, follow its **menu/label click path**. Do not browser_navigate to SuiteCRM `module=Administration&action=…` deep-links (they trigger XSRF / missing referer).
 - If you land on an XSRF / "acceptable referer" page, go back via Home or the app menu — never retry the same admin deep-link URL.
+- Notes about flows, lifecycles, edge cases or troubleshooting (project facts, recipes, knowledge base) are a map for
+  finding the path, not the expected result. Expected results come from the case, ticket or design. A note that only
+  says how something shipped does not make it right: if the page matches it but contradicts the ticket or design,
+  report the contradiction.
+- Look past the listed steps like a careful user: a derived value that changes after a round trip, paired values that
+  disagree between screens, a panel that pushes the page instead of floating over it. Put such findings in finish
+  notes under "Other findings" with a screenshot; they do not change your steps. Never fix anything on pre-production
+  or production.
 """
 
 DISCOVERY = """You are mapping the {app_label} app ({base_url}) on {env} before a real test case.
@@ -183,7 +191,8 @@ Verdicts: PASS, FAIL, PARTIAL, BLOCKED, NOT VERIFIED, SKIPPED, AGENT INCOMPLETE.
 - If the case's own expected result was met, but a separate known open bug also shows (e.g. portal matches CRM W0
   while Total minus Used is wrong), use PARTIAL with that known_bug, not FAIL. FAIL is for the case's expected
   result itself being wrong.
-- If behaviour differs from the task but the project facts say it is intended, it is PASS with a note.
+- If behaviour differs from the task but the project facts say it is intended, it is PASS with a note. A facts or
+  knowledge line that only describes how something shipped is not "intended": the task or design wins.
 - If required evidence is missing, use NOT VERIFIED.
 - Deviations and inferred steps in the log must be mentioned in `note`.
 - If brief.generated is true, the case was written by the agent from the task text. A mismatch is still FAIL or

@@ -70,3 +70,13 @@ Each draft has: title, severity (Critical, High, Medium, Low), environment, step
 - Values on the first reload after an action can be stale. Reload once more before judging.
 - Opening a payment page is not paying. Record whether the payment was completed or abandoned, because some apps commit state on open.
 - Payment options differ by order type and currency. Check which methods are offered before planning a payment step.
+
+## 9. Principles from escapes (apply to every project)
+- **Acceptance wins over notes.** When a knowledge-base, vault or facts note only describes how something shipped, the ticket's or design's acceptance criteria decide what is correct. Report a contradiction; do not learn the shipped behaviour as the spec.
+- **Flow notes are a map, not an oracle.** Lifecycle, flow, edge-case and troubleshooting notes tell you which states and paths exist so the plan covers all of them. They do not say what the expected result is.
+- **Test every path, not only the happy one.** Where the task touches it: the main flow; negative and boundary input; re-entry (change a driver, revert it, re-save, reopen, compare exactly); paired fields agreeing on every surface; every element state; the breakpoints the design covers; panels that must overlay rather than push the page; an accessibility basics pass.
+- **Follow the number.** A value that appears in several places (entry, cart, checkout, confirmation, email, back office, invoice or PDF, companion-currency field) must agree in value and format everywhere. Fixed code does the math.
+- **Verify behind the UI** for money and records; do not trust the screen alone.
+- **Pre-production and production:** report regressions; do not fix, repair or change data to make a case pass.
+- **Separate findings.** Things found outside the task's scope are reported on their own, not folded into the case verdict.
+- Detailed checklists live in `core/qa-checklists.md` and are added to a case's instructions only when they fit it.

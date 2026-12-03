@@ -1582,6 +1582,12 @@ def make_tester(settings: Settings, pack, env: str, policy: Policy, run_dir: Pat
                 safety = safety_rules_text(pack)
                 if safety:
                     instr += "\nSafety rules (always apply):\n" + safety + "\n"
+            if not brief.get("discovery") and not brief.get("data_prep"):
+                from ..facts_pick import brief_text as _bt, core_checklists
+                cl = core_checklists(_bt(brief) + " " + str(brief.get("area") or ""))
+                if cl:
+                    instr += ("\nQA checklists for this case (what to look at; apply those that fit and skip the rest). "
+                              "They never say what the expected result is: the case, ticket and design do.\n" + cl + "\n")
             if brief.get("read_only") and not brief.get("discovery"):
                 instr += "\nThis turn is READ-ONLY: log in and read values only. Never change anything."
             recipes = brief.get("recipes") or []

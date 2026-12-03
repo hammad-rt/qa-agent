@@ -81,6 +81,7 @@ iframe{width:100%;height:78vh;border:1px solid var(--line);border-radius:var(--r
 .verdict div{margin:3px 0}.say{color:#cbd5e1;font-size:14px;margin:6px 0;white-space:pre-wrap}
 .toolbar{display:flex;gap:16px;align-items:center;margin-bottom:12px;flex-wrap:wrap}.toolbar label{color:var(--mute);font-size:13px;display:inline-flex;align-items:center;gap:6px;cursor:pointer}
 input[type=checkbox]{width:16px;height:16px;accent-color:var(--acc);cursor:pointer;padding:0}
+.ev.compact{border-color:#f59e0b}.ev.compact summary{cursor:pointer}.pbox{white-space:pre-wrap;background:#0a0f1c;border:1px solid var(--line);border-radius:6px;padding:8px;font:12px var(--mono);max-height:280px;overflow:auto;margin:6px 0}.ledgerBox{border-left:2px solid var(--line2);margin:8px 0 4px 6px;padding:4px 12px;font-size:13px}.ledgerBox summary{cursor:pointer;color:var(--mute)}
 .ev.read{opacity:.6}.hideReads .ev.read{display:none}
 .kn h3{font-size:14px;margin:16px 0 6px;color:var(--acc)}.kn ul{margin:0 0 8px 18px;padding:0}.kn li{margin:4px 0}
 .kn .new{color:#86efac;padding:0;border:0;display:list-item}.kn textarea{width:100%;min-height:420px;font:12.5px/1.5 var(--mono)}
@@ -247,8 +248,20 @@ function verdictHtml(v){return `<div class="verdict"><div>${v.verdict?vpill(v.ve
 let blocks=[], openBlock=null;
 function caseTitle(id){const c=((lastPlan||{}).cases||[]).find(x=>x.id==id);return c?c.title:''}
 let lastPlan=null;
+function compactHtml(x,at,id){const items=x.items||[];
+  return `<div class="ev compact"><span class="who">${esc((at||'').slice(11,19))} · context</span><br><details class="keep" data-id="${esc(id)}"><summary><b>Context compacted</b> · ${items.length} older message${items.length==1?'':'s'} shortened · ~${esc(x.tokens_before)} → ~${esc(x.tokens_after)} tokens (limit ${esc(x.threshold)})</summary>
+   <div class="mute">Nothing was deleted: the originals are saved and the agent can read any of them back with <code>recall_history</code>.</div>
+   <div>${items.map(i=>`<div><code>${esc(i.id)}</code> ${esc(i.name)} · ${esc(i.chars)} characters</div>`).join('')}</div>
+   <div><b>Summary the agent was given</b> (the case ledger, sent with its next message):</div><div class="pbox">${esc(x.prompt||'')}</div>
+   ${x.stub_example?`<div><b>What replaced each shortened message</b> (example):</div><div class="pbox">${esc(x.stub_example)}</div>`:''}</details></div>`}
+function ledgerHtml(b){const x=b.ledger;if(!x)return '';
+  return `<div class="ledgerBox"><details class="keep" data-id="led-${esc(b.id)}"><summary>Case ledger the agent sees now · ${esc(x.steps_done)} step${x.steps_done==1?'':'s'} done · ${esc(x.values)} value${x.values==1?'':'s'} · updated ${esc((x.at||'').slice(11,19))}</summary><div class="pbox">${esc(x.text||'')}</div></details></div>`}
 function addEvent(e){const who=`<span class="who">${esc((e.at||'').slice(11,19))} · ${esc((e.author||'').replace('tester_',''))}</span>`;
   const a=e.author||'';
+  if(a=='compaction'||a=='ledger'){const x=e[a]||{},cid=x.case_id||e.case_id;
+   if(cid){if(!openBlock||openBlock.id!=cid||openBlock.closed)ensure(cid)}else if(!openBlock||openBlock.closed)ensure(nextCaseId());
+   if(a=='ledger'){openBlock.ledger={...x,at:e.at};return}
+   openBlock.cmp=(openBlock.cmp||0)+1;openBlock.html+=compactHtml(x,e.at,`cmp-${openBlock.id}-${openBlock.cmp}`);return}
   if(a=='planner'||a=='reviewer'){ensure('plan','Planning');openBlock.html+=a=='reviewer'?`<div class="ev">${who}<br>Plan review: ${esc((tryJson(e.text)||{}).ok===false?'changes requested':'ok')}</div>`:`<div class="ev">${who}<br>Drafted the plan</div>`;return}
   if(a=='judge'){const v=tryJson(e.text)||{};
    if(!v.case_id&&e.case_id)v.case_id=e.case_id;
@@ -286,7 +299,8 @@ function ensure(id,title){if(openBlock&&openBlock.id==id&&!openBlock.closed)retu
 function drawBlocks(){const box=$('#events');const open=new Set([...box.querySelectorAll('details[open]')].map(d=>d.dataset.id));
   setHTML(box,blocks.map((b,i)=>{const isLast=i==blocks.length-1;const o=open.has(b.id)||isLast;
    const r=lastResults[b.id]||{},v=b.verdict||r.verdict,jr=b.judgeFromResults?(r.verdict?verdictHtml(r):'<div class="verdict mute">Waiting for the judge\'s saved verdict…</div>'):'';
-   return `<details class="blk" data-id="${esc(b.id)}" ${o?'open':''}><summary><b>${esc(b.id)}</b> <span>${esc(b.title||caseTitle(b.id))}</span> ${v?vpill(v):(isLast&&!b.closed&&b.id!='plan'?'<span class="pill running">in progress</span>':'')}</summary><div class="body">${b.html}${jr}</div></details>`}).join('')||'<div class="empty">No steps yet.</div>');
+   return `<details class="blk" data-id="${esc(b.id)}" ${o?'open':''}><summary><b>${esc(b.id)}</b> <span>${esc(b.title||caseTitle(b.id))}</span> ${v?vpill(v):(isLast&&!b.closed&&b.id!='plan'?'<span class="pill running">in progress</span>':'')}</summary><div class="body">${b.html}${ledgerHtml(b)}${jr}</div></details>`}).join('')||'<div class="empty">No steps yet.</div>');
+  box.querySelectorAll('details.keep').forEach(d=>{if(open.has(d.dataset.id))d.open=true});
   {const p=$('#live');if($('#follow').checked&&p._stick!==false)p.scrollTop=p.scrollHeight}}
 async function refresh(){if(!cur)return;let d;
  try{d=await api(`/api/runs/${cur}`)}catch(e){return}

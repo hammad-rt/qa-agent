@@ -134,6 +134,9 @@ def trace_event(state, rec: dict) -> None:
             return
         from ..redact import redact, scrub_secrets
         rec = {"at": datetime.now().isoformat(timespec="seconds"), **rec}
+        sub = rec.get(rec.get("author")) if isinstance(rec.get(rec.get("author")), dict) else {}
+        if sub.get("case_id"):
+            rec["case_id"] = sub["case_id"]          # the web view groups lines by case_id
         with open(os.path.join(str(d), "trace.jsonl"), "a") as f:
             f.write(scrub_secrets(redact(json.dumps(rec, default=str))) + "\n")
     except Exception:  # noqa: BLE001

@@ -454,15 +454,6 @@ def _execute(settings, pack, plan, state, policy, memory) -> int:
     from .reliability import RunLock, RunLocked, apply_retention
     from .report.builder import build_report
 
-    stopped = apply_health(settings, pack, plan, state)
-    if stopped is not None:
-        if memory is not None and hasattr(memory, "store"):
-            try:
-                memory.store.close()
-            except Exception:  # noqa: BLE001
-                pass
-        return stopped
-
     from .progress import Progress
     mode = state.data.get("mode") or {}
     notifier = None
@@ -472,6 +463,11 @@ def _execute(settings, pack, plan, state, policy, memory) -> int:
     progress = Progress(state, len(plan.cases), notifier=notifier if mode.get("email_progress") else None)
     try:
         with RunLock(settings.runs_dir / ".run.lock"):
+            # Inside the lock: it writes state.json, which a live run of the same folder also writes.
+            stopped = apply_health(settings, pack, plan, state)
+            if stopped is not None:
+                _close_memory(memory)
+                return stopped
             tester = make_tester(settings, pack, plan.env, policy, state.dir, memory=memory)
             testers = {app: tester for app in pack.apps}
             state.data["pack_root"] = str(pack.root)
@@ -538,6 +534,15 @@ def _execute(settings, pack, plan, state, policy, memory) -> int:
     if trimmed:
         print(f"Trimmed {len(trimmed)} old run folder(s) to state.json and report only.")
     return 0 if all(r and r.verdict != "AGENT INCOMPLETE" for r in results.values()) else 4
+
+
+def _close_memory(memory) -> None:
+    store = getattr(memory, "store", None)
+    if store is not None and hasattr(store, "close"):
+        try:
+            store.close()
+        except Exception:  # noqa: BLE001
+            pass
 
 
 def cmd_resume(settings: Settings, run_dir: Path, skip_preflight: bool = False,

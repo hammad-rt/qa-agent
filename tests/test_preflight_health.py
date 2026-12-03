@@ -406,6 +406,36 @@ class Wiring(unittest.TestCase):
         self.assertTrue(detail["preflight"]["blocked"])
         self.assertEqual(detail["summary"]["status"], "preflight_blocked")
 
+    def _exec_env(self):
+        import tempfile, shutil
+        d = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, d, True)
+        st = RunState.new(d, 1)
+        st.set_plan(plan())
+        pack = SimpleNamespace(apps={"web": {}}, config={}, root=d, slug="demo")
+        return d, st, SimpleNamespace(runs_dir=d), pack
+
+    def test_execute_stops_on_block_before_any_case(self):
+        from agent_tester import main as M
+        d, st, sett, pack = self._exec_env()
+        with mock.patch("agent_tester.preflight.health.apply_health", return_value=2) as ah, \
+                mock.patch("agent_tester.agents.tester.make_tester") as mt:
+            rc = M._execute(sett, pack, plan(), st, None, None)
+        self.assertEqual(rc, 2)
+        ah.assert_called_once()
+        mt.assert_not_called()
+
+    def test_execute_checks_health_only_under_the_run_lock(self):
+        # A second process resuming a live run must not rewrite its state.json with preflight data.
+        from agent_tester import main as M
+        from agent_tester.reliability import RunLock
+        d, st, sett, pack = self._exec_env()
+        with RunLock(d / ".run.lock"), \
+                mock.patch("agent_tester.preflight.health.apply_health", return_value=None) as ah:
+            rc = M._execute(sett, pack, plan(), st, None, None)
+        self.assertEqual(rc, 5)
+        ah.assert_not_called()
+
 
 if __name__ == "__main__":
     unittest.main()

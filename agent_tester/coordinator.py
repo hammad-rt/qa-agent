@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from .reliability import is_retryable, wait_for_model
 
+import logging
 import re
 from datetime import date
 
@@ -16,6 +17,8 @@ from typing import Callable
 from .models import CaseResult, PlannedCase, StepResult, TestPlan
 from .plan_checks import execution_order
 from .run_state import RunState
+
+log = logging.getLogger(__name__)
 
 Tester = Callable[[str, dict, RunState], StepResult]
 Judge = Callable[[dict, list, list, RunState], CaseResult]
@@ -336,21 +339,34 @@ def _run_plan(plan: TestPlan, state: RunState, testers: dict[str, Tester], judge
 
 def blocked_turn_result(case_id: str, expected: str, app: str, sr: StepResult,
                         results: list[StepResult]) -> CaseResult | None:
-    """A tester turn whose notes start "BLOCKED:" ends the case as BLOCKED. ``results`` already holds ``sr``.
+    """A tester turn that reports a missing control or data (finish(missing_control=...) or notes starting
+    "BLOCKED:") ends the case as BLOCKED with that reason. ``results`` already holds ``sr``.
     Shared with evals/loop_replay so the replay harness asserts the real mapping, not a copy."""
-    if not (sr.notes or "").strip().upper().startswith("BLOCKED:"):
+    notes = (sr.notes or "").strip()
+    missing = (getattr(sr, "missing_control", "") or "").strip()
+    if not (notes.upper().startswith("BLOCKED:") or missing):
         return None
+    reason = notes[8:].strip() if notes.upper().startswith("BLOCKED:") else notes
+    if missing and missing.lower() not in reason.lower():
+        reason = f"{reason} (missing: {missing})".strip() if reason else f"missing: {missing}"
     return CaseResult(case_id=case_id, verdict="BLOCKED", expected=expected,
                       values={k: v for r in results for k, v in r.values.items()},
                       evidence=[s for r in results for s in r.screenshots],
-                      note=f"{app}: {sr.notes.strip()[8:].strip()}")
+                      note=f"{app}: {reason}")
+
+
+def last_step_reached(results: list[StepResult]) -> int | None:
+    done = [n for r in results for n in (r.steps_done or [])]
+    return max(done) if done else None
 
 
 def stopped_turn_result(case_id: str, expected: str, app: str, sr: StepResult,
-                        results: list[StepResult]) -> tuple[CaseResult, str] | None:
+                        results: list[StepResult], case: PlannedCase | None = None) -> tuple[CaseResult, str] | None:
     """Map a stuck or limit-hit tester turn to its case result, or None when the turn ended normally
-    (then the judge decides). Returns (result, why); ``why`` is empty when nothing should be learned
-    (a pause for a requested redo). Shared with evals/loop_replay."""
+    (then the judge decides). Code writes the status from state, not the judge: STUCK (reported as NOT VERIFIED
+    with a "STUCK at step N" note) naming the last step reached. BLOCKED comes from blocked_turn_result first.
+    AGENT INCOMPLETE is kept for real crashes. Returns (result, why); ``why`` is empty when nothing should be
+    learned (a pause for a requested redo). Shared with evals/loop_replay."""
     if not (sr.stuck or sr.limit_hit):
         return None
     values = {k: v for r in results for k, v in r.values.items()}
@@ -360,8 +376,36 @@ def stopped_turn_result(case_id: str, expected: str, app: str, sr: StepResult,
                           evidence=evidence, note=(sr.notes or "").strip()), ""
     why = ("kept repeating the same action without progress" if getattr(sr, "loop", False)
            else "hit the step/time limit" if sr.limit_hit else "got stuck")
-    return CaseResult(case_id=case_id, verdict="AGENT INCOMPLETE", expected=expected, values=values,
-                      evidence=evidence, note=f"tester on {app} {why}: {sr.notes}".strip()), why
+    n = last_step_reached(results)
+    text = ""
+    if n is not None and case is not None and 0 < n <= len(case.steps):
+        text = f" ({case.steps[n - 1].text[:80]})"
+    where = f"at step {n}{text}" if n is not None else "before step 1"
+    return CaseResult(case_id=case_id, verdict="NOT VERIFIED", expected=expected, values=values,
+                      evidence=evidence,
+                      note=f"STUCK {where}: tester on {app} {why}: {sr.notes}".strip()), why
+
+
+def required_steps(case: PlannedCase) -> list[int]:
+    """1-based plan steps a tester turn has to perform (steps for no app or Redmine are not browser work)."""
+    return [i + 1 for app, steps in app_turns(case) if app not in ("none", "redmine") for i in steps]
+
+
+def _stop_comment(judge, plan, case, state, results, why: str, note: str) -> str:
+    """Best-effort one-paragraph reading of the evidence for a stopped case. The status stays the code's; a judge
+    failure or odd output never changes it (QA_STUCK_TO_JUDGE=0 turns this off)."""
+    import os
+    if judge is None or os.environ.get("QA_STUCK_TO_JUDGE", "1") == "0":
+        return ""
+    try:
+        fb = brief_for(plan, case, list(range(len(case.steps))), state)
+        fb["stop_reason"] = note[:600]
+        fb["required_steps"] = required_steps(case)
+        r = judge(fb, state.actions_for(case.id), results, state)
+        return (r.actual or r.note or "").strip()[:600]
+    except Exception as e:  # noqa: BLE001
+        log.warning("%s: judge comment on a stopped case failed: %s", case.id, e)
+        return ""
 
 
 def _run_case(plan, case, state, testers, judge, max_retries, manual_login=None,
@@ -469,13 +513,17 @@ def _run_case(plan, case, state, testers, judge, max_retries, manual_login=None,
             return result
         for k, v in sr.values.items():
             state.values.setdefault(k, {"value": v, "source": f"{case.id}/{app}"})
-        stopped = stopped_turn_result(case.id, case.expected, app, sr, results)
+        stopped = stopped_turn_result(case.id, case.expected, app, sr, results, case)
         if stopped is not None:
             result, why = stopped
             if why:
                 _learn_failure(case, app, state, log_mark, why, sr.notes or "")
+                comment = _stop_comment(judge, plan, case, state, results, why, result.note or "")
+                if comment:
+                    result.actual = comment
             return result
     full_brief = brief_for(plan, case, list(range(len(case.steps))), state)
+    full_brief["required_steps"] = required_steps(case)
     try:
         for left in range(2, -1, -1):
             try:

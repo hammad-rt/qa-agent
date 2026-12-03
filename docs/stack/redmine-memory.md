@@ -56,5 +56,5 @@ Behaviour:
 
 `PASS` | `FAIL` | `PARTIAL` | `BLOCKED` | `NOT VERIFIED` | `SKIPPED` | `AGENT INCOMPLETE`
 
-`AGENT INCOMPLETE` is an agent limit / stuck / missing action-log step — not an app bug.
+`AGENT INCOMPLETE` is a real tester/judge crash only — not an app bug. A stopped turn is `NOT VERIFIED` with a `STUCK at step N` note, or `BLOCKED` with the reason.
 Known open bugs matched in the pack/memory are labelled `still present: bug N` (no new draft).

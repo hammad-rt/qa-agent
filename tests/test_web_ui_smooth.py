@@ -22,7 +22,8 @@ class SaveGuide(unittest.TestCase):
             (d / "state.json").write_text(json.dumps({"status": "paused", "plan": {"task_id": 1}}))
             with mock.patch.object(W, "_live", return_value=False):
                 r = W.save_guide(d, "the phone field is under Contact details")
-            self.assertEqual(r, {"ok": True, "queued": True})
+            self.assertEqual({k: r[k] for k in ("ok", "queued")}, {"ok": True, "queued": True})
+            self.assertTrue(r["id"])
             rows = [json.loads(l) for l in (d / "guidance.jsonl").read_text().splitlines()]
             self.assertEqual(len(rows), 1)
             self.assertEqual(rows[0]["when"], "queued")
@@ -34,7 +35,7 @@ class SaveGuide(unittest.TestCase):
             d.mkdir()
             with mock.patch.object(W, "_live", return_value=True):
                 r = W.save_guide(d, "click Apply")
-            self.assertEqual(r, {"ok": True, "queued": False})
+            self.assertEqual({k: r[k] for k in ("ok", "queued")}, {"ok": True, "queued": False})
             rows = [json.loads(l) for l in (d / "guidance.jsonl").read_text().splitlines()]
             self.assertEqual(rows[0]["when"], "live")
 

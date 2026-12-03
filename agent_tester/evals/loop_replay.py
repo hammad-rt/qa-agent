@@ -7,6 +7,10 @@ real, so the idle-read guard, explore nudge, and loop stop can be asserted offli
 final_status() calls the same mapping coordinator._run_case uses (blocked_turn_result /
 stopped_turn_result), so a later PR that changes the mapping changes the replay too.
 
+A fixture may also seed the case queue: "queue": {"cases": [ids], "done": [ids], "running": id} builds a plan and the
+queue, and "events": [{"before_call": n, "queue_request": {...}}] drops a web request (Redo / Undo / account) into the
+run before call n, so a requested redo can be replayed against the real step-boundary pause.
+
 Adding a fixture: drop a scrubbed JSON file in tests/fixtures/loop_replay/ with "calls"
 (and optional "pages", "pack", "env", "apps", "expect"). fixture_paths() lists them, and
 check_expectations() asserts the "expect" block, so later PRs add cases without new code.
@@ -116,6 +120,21 @@ def _no_settle():
         yield
 
 
+def _seed_queue(state: RunState, fix: dict) -> None:
+    """Plan + queue for a fixture that replays a redo: `done` cases have a result, `running` is the entry in flight."""
+    from .. import case_queue as CQ
+    from ..models import CaseType, PlannedCase, Step, TestPlan
+    q = fix["queue"]
+    cases = [PlannedCase(id=cid, title=cid, type=CaseType.UI, steps=[Step(text="step", app=fix.get("app") or "portal")])
+             for cid in q["cases"]]
+    state.set_plan(TestPlan(task_id=1, env="staging", cases=cases))
+    for cid in q.get("done") or []:
+        state.set_result(CaseResult(case_id=cid, verdict="PASS"))
+    CQ.ensure(state, state.plan)
+    if q.get("running"):
+        CQ.start(state, next(e for e in CQ.entries(state) if e["case_id"] == q["running"] and e["status"] == "queued"))
+
+
 def replay(fix: dict, run_dir: Path, *, pack=None) -> ReplayOutcome:
     """Drive a real TesterSession with a ScriptedModel. No LLM and no browser."""
     if pack is None and fix.get("pack"):
@@ -127,8 +146,19 @@ def replay(fix: dict, run_dir: Path, *, pack=None) -> ReplayOutcome:
                             apps=fix.get("apps"))
         model = ScriptedModel(fix.get("calls") or [])
         outcome = ReplayOutcome(session=sess, result=None, model=model)
+        if fix.get("queue"):
+            _seed_queue(sess.state, fix)
+        events = list(fix.get("events") or [])
         stopped = False
         while True:
+            for ev in [e for e in events if e.get("before_call") == model.index]:
+                if ev.get("guidance"):                      # a note typed in the web page: {"id", "text"}
+                    with open(sess.state.dir / "guidance.jsonl", "a") as gf:
+                        gf.write(json.dumps({"at": "2026-12-03T12:00:00", **ev["guidance"]}) + "\n")
+                    continue
+                from .. import case_queue as CQ
+                req = dict(ev["queue_request"])
+                CQ.add_request(sess.state.dir, req.pop("op"), **req)
             call = model.next_call()
             if call is None:
                 break
@@ -157,7 +187,9 @@ def replay(fix: dict, run_dir: Path, *, pack=None) -> ReplayOutcome:
 def check_expectations(out: ReplayOutcome, expect: dict) -> list[str]:
     """Compare a replay against a fixture's "expect" block; returns the mismatches (empty = OK).
     Keys: verdict (or null for "reaches the judge"), note_contains, limit_hit, loop, stuck,
-    finished, stopped_by_code, logged_tools (subset of action_log tools), min_held."""
+    finished, stopped_by_code, logged_tools (subset of action_log tools), min_held, paused, tool_calls (calls that ran
+    before the stop), queue_status ({case: status} among that case's entries), max_held, note_status ({note id:
+    status}), notes_in_view (texts the model is shown)."""
     bad: list[str] = []
     sr = out.session.result
     if "verdict" in expect:
@@ -177,7 +209,27 @@ def check_expectations(out: ReplayOutcome, expect: dict) -> list[str]:
     for t in expect.get("logged_tools") or []:
         if t not in logged:
             bad.append(f"action_log has no {t!r}")
+    if "paused" in expect and bool(sr.paused) != bool(expect["paused"]):
+        bad.append(f"paused is {sr.paused!r}")
+    if "tool_calls" in expect and len(out.tool_results) != int(expect["tool_calls"]):
+        bad.append(f"{len(out.tool_results)} tool calls ran, expected {expect['tool_calls']}")
+    for cid, st in (expect.get("queue_status") or {}).items():
+        got = [e["status"] for e in out.session.state.data.get("queue", []) if e["case_id"] == cid]
+        if st not in got:
+            bad.append(f"queue status of {cid} is {got}, expected {st}")
     held = sum(1 for x in out.tool_results if x.get("held"))
+    if "max_held" in expect and held > int(expect["max_held"]):
+        bad.append(f"{held} calls were held, expected <= {expect['max_held']}")
+    if expect.get("note_status") or expect.get("notes_in_view"):
+        from .. import guidance as G
+        sts = {n["id"]: n["status"] for n in G.view(out.session.state.dir)["notes"]}
+        for nid, st in (expect.get("note_status") or {}).items():
+            if sts.get(nid) != st:
+                bad.append(f"note {nid} is {sts.get(nid)!r}, expected {st!r}")
+        view = " ".join(getattr(out.session, "_guidance_notes", []))
+        for t in expect.get("notes_in_view") or []:
+            if t not in view:
+                bad.append(f"the model's view lacks {t!r}")
     if held < int(expect.get("min_held", 0)):
         bad.append(f"only {held} held calls, expected >= {expect['min_held']}")
     return bad

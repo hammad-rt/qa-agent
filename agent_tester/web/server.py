@@ -118,13 +118,38 @@ def save_guide(d: Path, text: str) -> dict:
         return {"error": "write something for the agent first", "status": 400}
     live = _live(d)
     from datetime import datetime
+    from .. import guidance as G
+    nid = G.new_id()
     with open(d / "guidance.jsonl", "a") as f:
         f.write(json.dumps({
+            "id": nid,
             "at": datetime.now().isoformat(timespec="seconds"),
             "text": text,
             "when": "live" if live else "queued",
         }) + "\n")
-    return {"ok": True, "queued": not live}
+    return {"ok": True, "queued": not live, "id": nid}
+
+
+def queue_request(d: Path, b: dict) -> dict:
+    """The page's Redo / Undo / account switch. Only appends a request: the run process owns state.json and applies it
+    at its next poll (a live run) or at resume. The case must be in this run's plan."""
+    from .. import case_queue as CQ
+    op = str(b.get("op") or "redo")
+    if op not in ("redo", "undo", "account"):
+        return {"error": "unknown queue operation", "status": 400}
+    row = {k: str(b.get(k) or "")[:200] for k in ("case", "mode", "reason", "target", "app", "account")}
+    row = {k: v for k, v in row.items() if v}
+    if op == "redo":
+        ids = {c.get("id") for c in ((_read_json(d / "state.json", {}) or {}).get("plan") or {}).get("cases") or []}
+        if row.get("case") not in ids:
+            return {"error": "that case is not in this run's plan", "status": 400}
+        row["mode"] = row.get("mode") if row.get("mode") in CQ.MODES else "after_current"
+    elif not row.get("target"):
+        return {"error": "say which queued item", "status": 400}
+    if op == "account" and "account" not in b:
+        return {"error": "say which account", "status": 400}
+    req = CQ.add_request(d, op, **row)
+    return {"ok": True, "rid": req["rid"], "queued": not _live(d)}
 
 
 def apply_headed(args: list[str], headed: bool) -> list[str]:
@@ -323,8 +348,9 @@ def run_summary(d: Path, *, jira_allow_post: bool | None = None) -> dict:
             "env": plan.get("env"),
             "status": "running" if live else st.get("status", "unknown"), "cases": len(plan.get("cases") or []),
             "done": len(results), "counts": counts,
-            "current": next((c.get("id") for c in plan.get("cases") or [] if c.get("id") not in results
-                             and (not (st.get("mode") or {}).get("cases") or c.get("id") in (st.get("mode") or {}).get("cases"))), None) if live else None, "started": cps[0]["at"] if cps else None,
+            "current": (next((e.get("case_id") for e in st.get("queue") or [] if e.get("status") == "running"), None)
+                        or next((c.get("id") for c in plan.get("cases") or [] if c.get("id") not in results
+                                 and (not (st.get("mode") or {}).get("cases") or c.get("id") in (st.get("mode") or {}).get("cases"))), None)) if live else None, "started": cps[0]["at"] if cps else None,
             "last": cps[-1]["label"] if cps else None, "mtime": d.stat().st_mtime,
             "label": (d / "label.txt").read_text().strip() if (d / "label.txt").exists() else "",
             "report": next((f.name for f in (d / "report.html", d / "report.pdf") if f.exists()), None)}
@@ -342,7 +368,28 @@ def run_detail(d: Path) -> dict:
             "compactions": st.get("compactions") or [], "case_ledgers": st.get("case_ledgers") or {},
             "action_log": (st.get("action_log") or [])[-400:], "shots": shots, "progress": progress,
             "reports": sorted(reports), "model": st.get("model"), "mode": st.get("mode"),
-            "prompt": cli_prompt(d)}
+            "prompt": cli_prompt(d), "queue": queue_view(d, st), "guidance": guidance_view(d)}
+
+
+def guidance_view(d: Path) -> dict:
+    """Per-note delivery status for the guide box (ids, text and states only)."""
+    from .. import guidance as G
+    try:
+        return G.view(d)
+    except Exception:  # noqa: BLE001
+        return {"notes": [], "waiting_on": ""}
+
+
+def queue_view(d: Path, st: dict) -> dict:
+    """Queue entries, attempts, flaky cases and not-yet-applied requests, for the Cases tab (ids and statuses only)."""
+    if not st.get("queue"):
+        return {"entries": [], "log": [], "pending": [], "attempts": {}, "flaky": []}
+    from .. import case_queue as CQ
+    from types import SimpleNamespace
+    try:
+        return CQ.view(SimpleNamespace(data=st, dir=d))
+    except Exception:  # noqa: BLE001  a half-written state file must not break the page
+        return {"entries": [], "log": [], "pending": [], "attempts": {}, "flaky": []}
 
 
 def cli_prompt(d: Path) -> dict | None:
@@ -531,6 +578,12 @@ class Handler(BaseHTTPRequestHandler):
                     return self._send(200, {"ok": True})
                 if parts[3] == "guide":            # note for the agent; live → next model call; idle → next resume/rerun
                     r = save_guide(d, b.get("text", ""))
+                    return self._send(r.pop("status", 200) if "error" in r else 200, r)
+                if parts[3] == "queue":            # Redo / Undo / account for one attempt; applied by the run itself
+                    why = self._local_json()           # it can start data-changing work, so this computer's page only
+                    if why:
+                        return self._send(403, {"error": why})
+                    r = queue_request(d, b)
                     return self._send(r.pop("status", 200) if "error" in r else 200, r)
                 if _live(d):
                     return self._send(409, {"error": "this run is still going; stop it first"})

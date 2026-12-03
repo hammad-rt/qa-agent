@@ -424,10 +424,14 @@ def _other_app(url: str, app_urls: dict, app: str) -> str | None:
 def _guide_targets(text: str, state) -> set[str]:
     """Case ids the note names (e.g. 'before E1 ...'); empty when it names none."""
     try:
-        ids = [c.id for c in state.plan.cases] if state.plan else []
+        from ..guidance_redo import guide_targets
+        return guide_targets(text, getattr(state, "plan", None))
     except Exception:
-        ids = []
-    return {i for i in ids if re.search(rf"(?<![A-Za-z0-9]){re.escape(i)}(?![A-Za-z0-9])", text, re.I)}
+        try:
+            ids = [c.id for c in state.plan.cases] if state.plan else []
+        except Exception:
+            ids = []
+        return {i for i in ids if re.search(rf"(?<![A-Za-z0-9]){re.escape(i)}(?![A-Za-z0-9])", text or "", re.I)}
 
 
 def _guide_fits(row: dict, case_id: str, state) -> bool:
@@ -597,6 +601,9 @@ class TesterSession:
             (e.g. which of two similar menus the case means, or whether an unexpected screen is normal).
             Never ask for passwords or codes. At most 3 questions per case; the answer is shown in the report."""
             from ..auto import is_auto, ask_line
+            hit = s._pending_redo_hit() if hasattr(s, "_pending_redo_hit") else None
+            if hit and (s.case_id or "").upper() not in {c.upper() for c in (hit.get("cases") or [])}:
+                return s._end_paused_for_redo(hit)
             s.asked = getattr(s, "asked", 0) + 1
             if s.asked > 3:
                 return {"error": "question limit reached for this case; decide from the page or finish(stuck=True)"}
@@ -1321,9 +1328,52 @@ class TesterSession:
         return ("XSRF / acceptable-referer page detected. Do not browser_navigate to this admin deep-link again. "
                 "Open the screen via the discovery menu/label path (Home or Administration menu), then continue.")
 
+    def _pending_redo_hit(self):
+        """If a new note asks to redo a finished case, announce it and return the hit."""
+        from ..guidance_redo import announce_pending_redo, pending_redo
+        plan = getattr(self.state, "plan", None)
+        if plan is None:
+            return None
+        try:
+            hit = pending_redo(self.state, plan)
+        except Exception:
+            log.debug("pending redo check failed", exc_info=True)
+            return None
+        if hit:
+            announce_pending_redo(self.state, hit)
+        return hit
+
+    def _end_paused_for_redo(self, hit: dict) -> dict:
+        """Stop a stuck case so a requested redo is not blocked waiting on the user."""
+        from ..guidance_redo import pause_for_redo_note
+        cases = hit.get("cases") or []
+        note = pause_for_redo_note(cases)
+        self.result.stuck = True
+        self.result.notes = note
+        self.finished = True
+        data = getattr(self.state, "data", None)
+        if isinstance(data, dict):
+            data.setdefault("notes", []).append(note)
+        checkpoint = getattr(self.state, "checkpoint", None)
+        if callable(checkpoint):
+            checkpoint(f"{self.case_id}: {note}")
+        save = getattr(self.state, "save", None)
+        if callable(save):
+            save()
+        return {"error": f"{note}. The redo runs next. Call finish(notes, stuck=True) now."}
+
     def _new_guidance(self) -> str | None:
         """Notes the user typed in the web UI while the run goes (run_dir/guidance.jsonl). Each session sees
-        every note once, at its next tool call. Guidance is advice only: approvals and safety rules still apply."""
+        every note once, at its next tool call. Guidance is advice only: approvals and safety rules still apply.
+
+        The seen marker only advances past notes that were delivered to this session. Notes rejected by
+        _guide_fits, or held for a pending redo of another case, stay pending.
+        """
+        first_poll = not getattr(self, "_guide_polled", False)
+        self._guide_polled = True
+        poll = getattr(self, "_pending_redo_hit", None)
+        if callable(poll):
+            poll()
         f = self.state.dir / "guidance.jsonl"
         if not f.exists():
             return None
@@ -1331,12 +1381,29 @@ class TesterSession:
             rows = [json.loads(l) for l in f.read_text().splitlines() if l.strip()]
         except (OSError, ValueError):
             return None
-        seen = getattr(self, "_guide_seen", 0)
-        new = [r for r in rows[seen:] if _guide_fits(r, getattr(self, "case_id", ""), self.state)]
-        self._guide_seen = len(rows)
+        delivered = set(getattr(self, "_guide_delivered", set()) or [])
+        data = getattr(self.state, "data", None) or {}
+        done = set(data.get("guidance_redo_done") or []) if isinstance(data, dict) else set()
+        held = set()
+        try:
+            from ..guidance_redo import held_for_redo
+            plan = getattr(self.state, "plan", None)
+            if plan is not None:
+                held = held_for_redo(self.state, plan, getattr(self, "case_id", "") or "")
+        except Exception:
+            log.debug("held-for-redo check failed", exc_info=True)
+        new = []
+        for i, r in enumerate(rows):
+            if i in delivered or i in done or i in held:
+                continue
+            if _guide_fits(r, getattr(self, "case_id", ""), self.state):
+                new.append(r)
+                delivered.add(i)
+        self._guide_delivered = delivered
         if not new:
             return None
-        older = "" if seen else " Earlier notes may have been meant for an earlier case; use them only where they fit."
+        older = "" if not first_poll else (
+            " Earlier notes may have been meant for an earlier case; use them only where they fit.")
         lines = "\n".join(f"- {str(r.get('text', '')).strip()}" for r in new if str(r.get("text", "")).strip())
         if not lines:
             return None
@@ -1590,6 +1657,11 @@ def make_tester(settings: Settings, pack, env: str, policy: Policy, run_dir: Pat
                               "They never say what the expected result is: the case, ticket and design do.\n" + cl + "\n")
             if brief.get("read_only") and not brief.get("discovery"):
                 instr += "\nThis turn is READ-ONLY: log in and read values only. Never change anything."
+
+            extra = brief.get("redo_guidance") or []
+            if extra and not brief.get("discovery"):
+                instr += ("\nGUIDANCE FROM THE USER (redo of this case; it is advice, it does not lift approvals):\n"
+                          + "\n".join(f"- {x}" for x in extra) + "\n")
             recipes = brief.get("recipes") or []
             disco_notes = (brief.get("discovery_notes") or "").strip()
             if recipes or disco_notes:

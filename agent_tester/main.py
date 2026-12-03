@@ -45,10 +45,38 @@ def model_fingerprint(settings: Settings) -> dict:
         return {"requested": settings.llm_model, "error": f"{type(e).__name__}"}
 
 
+def tracker_for(settings, task_id):
+    """The tracker a task id belongs to: a Jira key (PROJ-123) -> Jira, a number -> Redmine (as before)."""
+    from .preflight.tracker import tracker_of
+    if tracker_of(task_id) == "jira":
+        from .preflight.jira import make_jira
+        return make_jira(settings)
+    from .preflight.redmine import Redmine
+    return Redmine(settings.redmine_url, settings.redmine_api_key)
+
+
+def _project_of(settings, task_id):
+    """Project id used to pick the pack: Redmine asks the issue; Jira uses the key's project part (no fetch)."""
+    from .preflight.tracker import tracker_of
+    if tracker_of(task_id) == "jira":
+        return str(task_id).rsplit("-", 1)[0]
+    from .preflight.redmine import Redmine
+    return Redmine(settings.redmine_url, settings.redmine_api_key).issue(task_id)["project"]["id"]
+
+
+def _tc_prefix(pack, kind: str = "redmine") -> str:
+    cfg = pack.config.get(kind) or {}
+    if "test_case_subject_prefix" in cfg:
+        return cfg["test_case_subject_prefix"]
+    return (pack.config.get("redmine") or {}).get("test_case_subject_prefix", "Test Cases - ")
+
+
 def _closed_checker(rm):
     cache: dict[int, bool] = {}
 
     def closed(issue_id: int) -> bool:
+        if isinstance(issue_id, str) and not issue_id.isdigit():
+            return False                         # a Jira key saved by a Jira run: not a Redmine issue
         if issue_id not in cache:
             try:
                 st = rm.issue(issue_id).get("status", {})
@@ -192,7 +220,7 @@ def with_cases_file(bundle, text: str, name: str, prefix: str = "Test Cases - ")
     return replace(bundle, test_case_task=tc)
 
 
-def cmd_test(settings: Settings, task_id: int, case: str | None, env: str, dry_run: bool,
+def cmd_test(settings: Settings, task_id: int | str, case: str | None, env: str, dry_run: bool,
              retest_bug: int | None = None, email: bool = False, email_progress: bool = False,
              fresh_plan: bool = False, draft_run: str | None = None, subtasks: bool = True,
              cases_file: Path | None = None) -> int:
@@ -205,16 +233,20 @@ def cmd_test(settings: Settings, task_id: int, case: str | None, env: str, dry_r
     from .run_state import RunState
     from .tools.policy import from_pack
 
-    rm = Redmine(settings.redmine_url, settings.redmine_api_key)
-    print(f"Fetching #{task_id} from Redmine...")
+    from .preflight.tracker import tracker_of
+    kind = tracker_of(task_id)
+    rm = Redmine(settings.redmine_url, settings.redmine_api_key) if kind == "redmine" else tracker_for(settings, task_id)
+    print(f"Fetching #{task_id} from {'Redmine' if kind == 'redmine' else 'Jira'}...")
     first = rm.issue(task_id)
-    pack = _pack_or_onboard(settings, first["project"]["id"])
+    pack = _pack_or_onboard(settings, first["project"]["id"]) if kind == "redmine" else \
+        find_pack(settings.packs_dir, [first["project"]["id"]])
     if env is None and pack is not None:
         env = gate.choose_env(pack)
         if env is None:
             print("Stopped: production not confirmed.")
             return 2
-    tc_prefix = pack.config["redmine"].get("test_case_subject_prefix", "Test Cases - ")
+    tc_prefix = pack.config["redmine"].get("test_case_subject_prefix", "Test Cases - ") if kind == "redmine" else \
+        _tc_prefix(pack, "jira")
     bundle = rm.fetch_task(task_id, tc_prefix)
     cases_text, file_ids = None, None
     if cases_file:
@@ -308,10 +340,15 @@ def cmd_test(settings: Settings, task_id: int, case: str | None, env: str, dry_r
     if only:                                   # code enforces the case selection, whatever the planner returned
         from .modes import filter_plan
         plan = filter_plan(plan, [c for c in only if c in {x.id for x in plan.cases}])
-    wiki_proj = pack.config["redmine"].get("wiki_project") or bundle.issue["project"]["id"]
-    wiki = {t: (rm.wiki_page(wiki_proj, t) or "") for t in pack.config["redmine"].get("wiki_pages", [])}
+    if kind == "redmine":
+        wiki_proj = pack.config["redmine"].get("wiki_project") or bundle.issue["project"]["id"]
+        wiki = {t: (rm.wiki_page(wiki_proj, t) or "") for t in pack.config["redmine"].get("wiki_pages", [])}
+        checker = _closed_checker(rm)
+    else:
+        wiki = {}                                 # Jira has no Redmine wiki; pack facts still apply
+        checker = lambda issue_id: False          # noqa: E731 - saved links are Redmine numbers
     memory = open_memory(settings, pack)
-    flagged = memory.recheck_linked(_closed_checker(rm))
+    flagged = memory.recheck_linked(checker)
     if flagged:
         print(f"{len(flagged)} saved lesson(s)/bug(s) are linked to closed issues and will be re-verified.")
     policy = from_pack(pack, env, approver=gate.console_approver())
@@ -506,8 +543,7 @@ def cmd_resume(settings: Settings, run_dir: Path) -> int:
         print("This run has no approved plan; start it again with `test`.")
         return 1
     import requests  # noqa: F401
-    from .preflight.redmine import Redmine
-    proj = Redmine(settings.redmine_url, settings.redmine_api_key).issue(plan.task_id)["project"]["id"]
+    proj = _project_of(settings, plan.task_id)
     pack = find_pack(settings.packs_dir, [proj])
     policy = from_pack(pack, plan.env, approver=gate.console_approver())
     policy.preapprove(state.data.get("preapproved", []))
@@ -533,8 +569,7 @@ def _pack_or_onboard(settings, project_id):
 
 def _pack_for_run(settings, plan):
     from .preflight.pack_loader import find_pack
-    from .preflight.redmine import Redmine
-    proj = Redmine(settings.redmine_url, settings.redmine_api_key).issue(plan.task_id)["project"]["id"]
+    proj = _project_of(settings, plan.task_id)
     return find_pack(settings.packs_dir, [proj])
 
 
@@ -591,7 +626,7 @@ def cmd_leftovers(run_dir: Path) -> int:
     return 0
 
 
-def cmd_rerun(settings: Settings, task_id: int, cases: str | None, src_run: str | None = None,
+def cmd_rerun(settings: Settings, task_id: int | str, cases: str | None, src_run: str | None = None,
               failed: bool = False) -> int:
     """Rerun selected cases from the latest approved plan. Goes through the plan gate again."""
     from . import gate
@@ -814,6 +849,12 @@ def cmd_bugs(settings: Settings, run_dir: Path, post: bool, pack_slug: str | Non
     from .report import bug_drafts as B
     from .run_state import RunState
     from .tools.policy import from_pack
+    from .preflight.tracker import tracker_of
+    import json
+    sp = Path(run_dir) / "state.json"             # read only: don't create a folder for a mistyped path
+    task = (json.loads(sp.read_text()).get("plan") or {}).get("task_id") if sp.exists() else None
+    if task is not None and tracker_of(task) == "jira":
+        return cmd_send_jira(settings, run_dir, post, pack_slug)
     data = B.load(run_dir)
     if not data["drafts"] and not data["still_present"]:
         print("No bug drafts in this run. (Run `report` first if the run predates phase 4.)")
@@ -835,6 +876,54 @@ def cmd_bugs(settings: Settings, run_dir: Path, post: bool, pack_slug: str | Non
     return 0
 
 
+JIRA_SEND_OFF = ("Sending results to Jira is turned off. Turn on \"Allow sending results\" for Jira in the "
+                 "Integrations tab (JIRA_ALLOW_POST=1) if you want to add a results comment to the issue.")
+
+
+def cmd_send_jira(settings: Settings, run_dir: Path, post: bool, pack_slug: str | None, jira=None,
+                  approver=None, out=print) -> int:
+    """Results of a Jira run stay local. Only on a manual send, with JIRA_ALLOW_POST on and after an explicit
+    approval, ONE comment is added to the existing issue. Never creates issues or test cases."""
+    from . import gate
+    from .preflight.pack_loader import load_pack
+    from .report.tracker_comment import results_comment
+    from .run_state import RunState
+    from .tools.policy import PolicyViolation, from_pack
+    if not (Path(run_dir) / "state.json").exists():
+        out(f"{run_dir} is not a run folder.")
+        return 1
+    state = RunState(run_dir)
+    if state.plan is None:
+        out("This run has no plan yet; nothing to send.")
+        return 1
+    key = str(state.plan.task_id)
+    text = results_comment(state)
+    if not post:
+        out(text)
+        return 0
+    if not settings.jira_allow_post:
+        out(JIRA_SEND_OFF)
+        return 3
+    done = state.data.get("tracker_comment")
+    if done:
+        out(f"Results were already sent to {key} (comment {done.get('id') or 'added'}); not sending twice.")
+        return 0
+    pack = load_pack(settings.packs_dir / pack_slug) if pack_slug else _pack_for_run(settings, state.plan)
+    policy = from_pack(pack, "staging", approver=approver or gate.console_approver())
+    out(f"\nComment to add to Jira {key}:\n{text}")
+    try:
+        policy.gate(f"add one results comment to Jira {key}", "send results", action_type="redmine_post")
+    except PolicyViolation:
+        out("Not sent.")
+        return 1
+    jira = jira or tracker_for(settings, key)
+    res = jira.add_comment(key, text) or {}
+    state.data["tracker_comment"] = {"tracker": "jira", "issue": key, "id": str(res.get("id") or "")}
+    state.save()
+    out(f"Sent: one comment added to {key}.")
+    return 0
+
+
 def cmd_cases(settings: Settings, run_dir: Path, post: bool, pack_slug: str | None) -> int:
     """Show the generated cases of a run, or post them to Redmine as a "Test Cases" child (asks first)."""
     from . import casegen, gate
@@ -850,6 +939,10 @@ def cmd_cases(settings: Settings, run_dir: Path, post: bool, pack_slug: str | No
     print(casegen.to_textile(plan))
     if not post:
         return 0
+    from .preflight.tracker import tracker_of
+    if tracker_of(plan.task_id) == "jira":
+        print("Test cases are never created on Jira; they stay in this run folder.")
+        return 1
     if state.data.get("cases_posted"):
         print(f"Already posted as #{state.data['cases_posted']}.")
         return 0
@@ -913,6 +1006,9 @@ def friendly_error(e: BaseException) -> str:
     msg = str(e).strip() or type(e).__name__
     if isinstance(e, RedmineError):
         return f"Redmine: {msg}"
+    from .preflight.jira import JiraError
+    if isinstance(e, JiraError):
+        return f"Jira: {msg}"
     if isinstance(e, NoPackFound):
         return f"No test pack matches this task: {msg}. Create one with `pack new` or `onboard`."
     if isinstance(e, PolicyViolation):
@@ -1011,7 +1107,8 @@ def _main(argv=None) -> int:
     sub = ap.add_subparsers(dest="cmd", required=True)
     sub.add_parser("check")
     t = sub.add_parser("test")
-    t.add_argument("task_id", type=int)
+    t.add_argument("task_id", help="Redmine issue number, or a Jira key like PROJ-123")
+    t.add_argument("--tracker", choices=("redmine", "jira"), default=None, help="force the tracker for task_id")
     t.add_argument("--cases", "--case", dest="case", help="comma-separated case ids, e.g. TC1,TC3")
     t.add_argument("--retest-bug", type=int, help="known bug number from facts.md, or a Redmine issue posted from a draft")
     t.add_argument("--env", default=None, help="staging, pre-prod, production or local (asked if not given)")
@@ -1026,7 +1123,8 @@ def _main(argv=None) -> int:
     t.add_argument("--email", action="store_true", help="email the report to REPORT_EMAIL_TO")
     t.add_argument("--email-progress", action="store_true", help="also email start, halfway, pause and finish")
     rr = sub.add_parser("rerun")
-    rr.add_argument("task_id", type=int)
+    rr.add_argument("task_id", help="Redmine issue number, or a Jira key like PROJ-123")
+    rr.add_argument("--tracker", choices=("redmine", "jira"), default=None, help="force the tracker for task_id")
     rr.add_argument("--cases", default=None, help="default: all cases of the plan")
     rr.add_argument("--from", dest="src_run", default=None, help="run folder whose plan to rerun (default: latest approved)")
     rr.add_argument("--failed", action="store_true", help="only the cases that did not PASS in --from")
@@ -1078,6 +1176,12 @@ def _main(argv=None) -> int:
     lo = sub.add_parser("leftovers")
     lo.add_argument("run_dir", type=Path)
     a = ap.parse_args(argv)
+    if a.cmd in ("test", "rerun"):
+        from .preflight.tracker import parse_task_ref
+        try:
+            a.task_id = parse_task_ref(a.task_id, a.tracker)[1]    # digits -> int (Redmine), KEY-123 -> Jira
+        except ValueError as e:
+            ap.error(str(e))
     settings = Settings.load()
     if getattr(a, "headed", False):
         os.environ["QA_HEADED"] = "1"

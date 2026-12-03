@@ -1,0 +1,35 @@
+"""One plain-text results comment for a tracker issue, built from the run folder only and redacted."""
+from __future__ import annotations
+
+from collections import Counter
+
+from .. import redact
+from . import bug_drafts as B
+
+ORDER = ("PASS", "FAIL", "PARTIAL", "BLOCKED", "NOT VERIFIED", "SKIPPED", "AGENT INCOMPLETE")
+
+
+def results_comment(state, max_cases: int = 60) -> str:
+    plan = state.plan
+    results = state.data.get("results") or {}
+    titles = {c.id: c.title for c in (plan.cases if plan else [])}
+    counts = Counter(r.get("verdict", "?") for r in results.values())
+    head = [f"QA agent results for {plan.task_id if plan else '?'}"
+            f" (environment: {state.data.get('env') or (plan.env if plan else '?')}, run {state.dir.name})"]
+    summary = ", ".join(f"{counts[v]} {v}" for v in ORDER if counts.get(v))
+    others = ", ".join(f"{n} {v}" for v, n in counts.items() if v not in ORDER)
+    head.append(f"{len(results)} case(s): " + (", ".join(x for x in (summary, others) if x) or "none run yet"))
+    lines = ["", "Cases:"]
+    for cid, r in list(results.items())[:max_cases]:
+        line = f"- {cid} {titles.get(cid, '')}: {r.get('verdict', '?')}".replace("  ", " ")
+        if r.get("verdict") != "PASS" and (r.get("actual") or r.get("note")):
+            line += f" ({(r.get('actual') or r.get('note') or '').strip()[:200]})"
+        lines.append(line)
+    if len(results) > max_cases:
+        lines.append(f"- ... {len(results) - max_cases} more in the run report")
+    drafts = B.load(state.dir)
+    if drafts["drafts"] or drafts["still_present"]:
+        lines += ["", "Possible bugs (drafts, not filed):"]
+        lines += [f"- [{d['severity']}] {d['title']}" for d in drafts["drafts"]]
+        lines += [f"- known bug {b['n']} still present ({', '.join(b['cases'])})" for b in drafts["still_present"]]
+    return redact.for_user("\n".join(head + lines))

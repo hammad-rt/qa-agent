@@ -53,7 +53,7 @@ def load_pack(root: Path) -> Pack:
     return Pack(slug=cfg["slug"], root=root, config=cfg, facts=facts, known_bugs=_parse_known_bugs(facts))
 
 
-def find_pack(packs_dir: Path, project_ids: list[int]) -> Pack:
+def find_pack(packs_dir: Path, project_ids: list[int | str]) -> Pack:
     for p in sorted(packs_dir.iterdir()):
         if p.name.startswith("_") or not (p / "pack.yaml").exists():
             continue
@@ -61,4 +61,10 @@ def find_pack(packs_dir: Path, project_ids: list[int]) -> Pack:
         ids = set(pack.config.get("redmine", {}).get("project_ids", []))
         if ids & set(project_ids):
             return pack
+        keys = {str(k).upper() for k in (pack.config.get("jira") or {}).get("project_keys", []) or []}
+        if keys & {p.upper() for p in project_ids if isinstance(p, str)}:
+            return pack
+    if project_ids and all(isinstance(p, str) for p in project_ids):
+        raise NoPackFound(f"No pack covers Jira project(s) {project_ids}. Add them under jira.project_keys in "
+                          "the project's pack.yaml.")
     raise NoPackFound(f"No pack covers Redmine project(s) {project_ids}. Run `qa-agent onboard` to create one.")

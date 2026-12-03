@@ -1150,28 +1150,28 @@ class TesterSession:
             self.state.log_action(case_id=self.case_id, app=self.app, tool="guidance", args={},
                                   plan_step=self.current_step, outcome="user guidance delivered")
             self.state.checkpoint(f"{self.case_id} ({self.app}): guidance from the user delivered to the agent")
-        TesterSession._add_ledger(self, contents)
+        ledger = TesterSession._add_ledger(self, contents)
         notes = getattr(self, "_guidance_notes", [])
         if notes and contents is not None:           # ADK rebuilds the request each call: keep the notes in view
             from google.genai import types as _gt
-            contents.append(_gt.Content(role="user", parts=[_gt.Part(
-                text="\n\n".join(notes) + "\nApply this now, in your current step, and keep following it.")]))
+            text = "\n\n".join(notes) + "\nApply this now, in your current step, and keep following it."
+            contents.append(_gt.Content(role="user", parts=[_gt.Part(text=(ledger + "\n\n" + text) if ledger else text)]))
+        elif ledger:
+            _append_tail(contents, ledger)
         return None
 
-    def _add_ledger(self, contents) -> None:
-        """Append the case ledger as the last message (after the history, so the static prefix is unchanged).
+    def _add_ledger(self, contents) -> str | None:
+        """The case ledger text, to go in the last message (after the history, so the static prefix is unchanged).
         Never lets a ledger problem break the run."""
         from . import case_ledger as CL
         if contents is None or not CL.enabled():
-            return
+            return None
         try:
             led = CL.build(self.state, getattr(self, "case_id", ""), getattr(self, "brief", None),
                            getattr(self, "result", None), getattr(self, "page_url", ""))
             if not CL.has_content(led):
-                return
+                return None
             text = CL.render(led, tuple(getattr(self, "keep_emails", ()) or ()))
-            from google.genai import types as _gt
-            contents.append(_gt.Content(role="user", parts=[_gt.Part(text=text)]))
             d = CL.digest(text)
             if d != getattr(self, "_ledger_digest", None):      # tell the live web view only when it changed
                 self._ledger_digest = d
@@ -1181,8 +1181,10 @@ class TesterSession:
                 CL.trace_event(self.state, {"author": "ledger", "ledger": {
                     "case_id": led["case_id"], "app": getattr(self, "app", ""), "text": text,
                     "steps_done": len(led["steps_done"]), "values": len(led["values"])}})
+            return text
         except Exception:  # noqa: BLE001
             log.warning("case ledger skipped", exc_info=True)
+            return None
 
     def _check_page_site(self, tool_name: str, text: str) -> str | None:
         """The app may send the browser to another site (e.g. a payment page). A site this run hasn't
@@ -1301,6 +1303,21 @@ def prune_history(contents, keep: int) -> int:
             fr.response = {"result": DROPPED}
             dropped += 1
     return dropped
+
+
+def _append_tail(contents, text: str) -> None:
+    """Add text as the last user message. If the last message is already a plain user text (the first brief of a
+    continuation turn), join it as one more part in a new Content instead of sending two user turns in a row (some
+    chat templates reject that). The original Content object is not edited."""
+    from google.genai import types as _gt
+    last = contents[-1] if contents else None
+    plain = last is not None and getattr(last, "role", None) == "user" and all(
+        getattr(p, "text", None) and not getattr(p, "function_response", None) and not getattr(p, "function_call", None)
+        for p in (getattr(last, "parts", None) or [])) and bool(getattr(last, "parts", None))
+    if plain:
+        contents[-1] = _gt.Content(role="user", parts=[*last.parts, _gt.Part(text=text)])
+    else:
+        contents.append(_gt.Content(role="user", parts=[_gt.Part(text=text)]))
 
 
 def _cap_obj(o, limit: int):

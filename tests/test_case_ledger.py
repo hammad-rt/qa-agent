@@ -95,6 +95,26 @@ class InTheRequest(unittest.TestCase):
         after.pop("case_ledgers", None)
         self.assertEqual(before, after)                    # nothing recorded was changed or lost
 
+    def test_first_message_of_a_turn_is_not_followed_by_a_second_user_turn(self):
+        st = make_state()
+        first = types.Content(role="user", parts=[types.Part(text="Your steps")])
+        req = N(contents=[first])
+        T.TesterSession.before_model(session(st), None, req)
+        self.assertEqual(len(req.contents), 1)                       # joined, not a second user message
+        self.assertEqual(len(first.parts), 1)                        # the original object is not edited
+        self.assertEqual(req.contents[0].parts[0].text, "Your steps")
+        self.assertIn("CASE LEDGER", req.contents[0].parts[1].text)
+
+    def test_ledger_and_guidance_share_one_last_message(self):
+        st = make_state()
+        (st.dir / "guidance.jsonl").write_text(json.dumps({"text": "use the X button"}) + "\n")
+        req = N(contents=[types.Content(role="user", parts=[types.Part(text="Your steps")]), fr("mark_step", "ok")])
+        T.TesterSession.before_model(session(st), None, req)
+        self.assertEqual(len(req.contents), 3)
+        txt = req.contents[-1].parts[0].text
+        self.assertTrue(txt.index("CASE LEDGER") < txt.index("use the X button"))
+        self.assertTrue(txt.rstrip().endswith("keep following it."))   # guidance stays the last thing said
+
     def test_off_means_identical_to_before(self):
         st = make_state()
         req = N(contents=[types.Content(role="user", parts=[types.Part(text="Your steps")]), fr("mark_step", "ok")])

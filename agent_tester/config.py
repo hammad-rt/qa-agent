@@ -9,15 +9,17 @@ ROOT = Path(__file__).resolve().parent.parent
 
 
 def load_dotenv(path: Path | None = None) -> None:
+    """.env fills what the environment doesn't set; then the per-user settings file overrides both."""
     path = path or ROOT / ".env"
-    if not path.exists():
-        return
-    for line in path.read_text().splitlines():
-        line = line.strip()
-        if not line or line.startswith("#") or "=" not in line:
-            continue
-        k, v = line.split("=", 1)
-        os.environ.setdefault(k.strip(), v.strip().strip('"').strip("'"))
+    if path.exists():
+        for line in path.read_text().splitlines():
+            line = line.strip()
+            if not line or line.startswith("#") or "=" not in line:
+                continue
+            k, v = line.split("=", 1)
+            os.environ.setdefault(k.strip(), v.strip().strip('"').strip("'"))
+    from . import user_settings
+    user_settings.apply_to_environ()
 
 
 def write_env_secret(name: str, value: str, path: Path | None = None) -> None:
@@ -32,7 +34,8 @@ def write_env_secret(name: str, value: str, path: Path | None = None) -> None:
 
 
 def env_flag(name: str, default: bool = False) -> bool:
-    v = os.environ.get(name, "").strip().lower()
+    from .user_settings import get
+    v = (get(name, "") or "").strip().lower()
     if not v:
         return default
     return v in ("1", "true", "yes", "on")
@@ -66,7 +69,7 @@ class Settings:
     @classmethod
     def load(cls) -> "Settings":
         load_dotenv()
-        e = os.environ.get
+        from .user_settings import get as e       # settings file > environment/.env > default
         return cls(
             llm_base_url=e("LLM_BASE_URL", "https://ai.rolustech.com/v1"),
             llm_model=e("LLM_MODEL", "gemma4"),
@@ -99,8 +102,8 @@ def job_model(settings: "Settings", job: str) -> tuple[str, str, str]:
     """Route a job to its own model. LLM_<JOB>_MODEL / LLM_<JOB>_BASE_URL / LLM_<JOB>_API_KEY override the main
     LLM_* settings, e.g. LLM_VISION_MODEL=qwen2.5vl:3b LLM_VISION_BASE_URL=http://localhost:11434/v1 for a local
     Ollama model. Unset means the main model (gemma4)."""
+    from .user_settings import get as e       # settings file > environment/.env
     j = job.upper()
-    e = os.environ.get
     return (e(f"LLM_{j}_BASE_URL") or settings.llm_base_url,
             e(f"LLM_{j}_MODEL") or settings.llm_model,
             e(f"LLM_{j}_API_KEY") or settings.llm_api_key)

@@ -18,10 +18,10 @@ class LLMOutputError(RuntimeError):
 
 def model(settings: Settings, json_mode: bool = False, max_tokens: int | None = None, job: str = "tester"):
     """json_mode asks the server for a syntactically valid JSON object (vLLM supports it). LLM_JSON_MODE=0 turns it off."""
-    import os
     from google.adk.models.lite_llm import LiteLlm
-    extra = {"max_tokens": max_tokens or int(os.environ.get("LLM_MAX_TOKENS", "8192"))}   # the server's default is only 512
-    if json_mode and os.environ.get("LLM_JSON_MODE", "1") != "0":
+    from ..user_settings import get
+    extra = {"max_tokens": max_tokens or int(get("LLM_MAX_TOKENS", "8192"))}   # the server's default is only 512
+    if json_mode and get("LLM_JSON_MODE", "1") != "0":
         extra["response_format"] = {"type": "json_object"}
     from ..redact import effective_api_key
     base, name, key = job_model(settings, job)

@@ -94,10 +94,21 @@ def _secret_pattern(value: str) -> re.Pattern:
     return re.compile(rf"(?<![A-Za-z0-9_]){re.escape(value)}(?![A-Za-z0-9_])")
 
 
+def _env_with_file_secrets() -> dict:
+    """os.environ plus secrets kept only in the per-user settings file."""
+    import os
+    try:
+        from .user_settings import secret_env
+        extra = secret_env()
+    except Exception:  # noqa: BLE001 - redaction must never fail because of the settings file
+        extra = {}
+    return {**os.environ, **extra} if extra else os.environ
+
+
 def iter_secret_env(env: dict | None = None) -> list[tuple[str, str, bool]]:
     """Yield (name, value, redactable) for env keys that look like secrets. Values never logged by callers."""
     import os
-    env = env if env is not None else os.environ
+    env = env if env is not None else _env_with_file_secrets()
     out = []
     for k, v in env.items():
         if not any(h in k.upper() for h in SECRET_ENV_HINTS):
@@ -123,7 +134,7 @@ def scrub_secrets(text: str, env: dict | None = None, *, user_answer: bool = Fal
     only long exact secrets are scrubbed — same filter, explicit call site.
     """
     import os
-    env = env if env is not None else os.environ
+    env = env if env is not None else _env_with_file_secrets()
     if not text:
         return text
     # Longest first so overlapping values replace cleanly.

@@ -292,7 +292,20 @@ def _run_plan(plan: TestPlan, state: RunState, testers: dict[str, Tester], judge
     state.checkpoint("run started", status="running")
     read_snapshot(plan, state, testers, "baseline")
     by_id = {c.id: c for c in plan.cases}
-    for cid in execution_order(plan):
+    from .guidance_redo import apply_redo, report_undelivered
+    queue = list(execution_order(plan))
+    i = 0
+    while True:
+        redone = apply_redo(state, plan)
+        if redone:
+            # Insert the redone cases next, dropping later duplicates of the same ids.
+            rest = [c for c in queue[i:] if c not in redone]
+            queue = queue[:i] + list(redone) + rest
+            continue
+        if i >= len(queue):
+            break
+        cid = queue[i]
+        i += 1
         if state.result(cid):
             continue                                  # resume: already done
         case = by_id[cid]
@@ -310,6 +323,7 @@ def _run_plan(plan: TestPlan, state: RunState, testers: dict[str, Tester], judge
         state.set_result(result)
         if on_case_done:
             on_case_done(result)
+    report_undelivered(state, plan)
     read_snapshot(plan, state, testers, "final")
     state.checkpoint("run finished", status="finished")
     return {cid: state.result(cid) for cid in execution_order(plan)}
@@ -348,6 +362,10 @@ def _run_case(plan, case, state, testers, judge, max_retries, manual_login=None,
             return CaseResult(case_id=case.id, verdict="BLOCKED", expected=case.expected, note=f"no tester for app '{app}'")
         disco = ensure_discovery(plan, case, app, state, testers, memory)
         brief = inject_discovery(brief_for(plan, case, steps, state), disco)
+        extra = (state.data.get("case_guidance") or {}).pop(case.id, None)
+        if extra:
+            brief["redo_guidance"] = list(extra)
+            state.save()
         attempt = outages = 0
         while True:
             log_mark = len(state.data["action_log"])
@@ -420,6 +438,11 @@ def _run_case(plan, case, state, testers, judge, max_retries, manual_login=None,
         for k, v in sr.values.items():
             state.values.setdefault(k, {"value": v, "source": f"{case.id}/{app}"})
         if sr.stuck or sr.limit_hit:
+            if "paused for requested redo" in (sr.notes or "").lower():
+                note = (sr.notes or "").strip()
+                return CaseResult(case_id=case.id, verdict="PARTIAL", expected=case.expected,
+                                  values={k: v for r in results for k, v in r.values.items()},
+                                  evidence=[s for r in results for s in r.screenshots], note=note)
             why = ("kept repeating the same action without progress" if getattr(sr, "loop", False)
                    else "hit the step/time limit" if sr.limit_hit else "got stuck")
             note = f"tester on {app} {why}: {sr.notes}".strip()

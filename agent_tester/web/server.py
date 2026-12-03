@@ -19,6 +19,7 @@ from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlparse
 
 from ..preflight.tracker import task_of_run, tracker_of
+from ..preflight import jira_oauth
 from . import settings_api
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -369,6 +370,37 @@ def _safe(base: Path, rel: str) -> Path | None:
     return p if str(p).startswith(str(base.resolve()) + os.sep) and p.is_file() else None
 
 
+def _loopback_peer(addr: str) -> bool:
+    import ipaddress
+    try:
+        ip = ipaddress.ip_address(addr)
+    except ValueError:
+        return False
+    return ip.is_loopback or bool(getattr(ip, "ipv4_mapped", None) and ip.ipv4_mapped.is_loopback)
+
+
+def _loopback_host(host_header: str) -> bool:
+    """Host header names this computer (127.x, localhost, [::1]): refuses DNS-rebinding pages whose Origin and Host
+    are both the attacker's name."""
+    h = (host_header or "").strip().lower()
+    h = h[1:h.index("]")] if h.startswith("[") and "]" in h else h.rsplit(":", 1)[0]
+    if h == "localhost":
+        return True
+    import ipaddress
+    try:
+        return ipaddress.ip_address(h).is_loopback
+    except ValueError:
+        return False
+
+
+def _oauth_page(ok: bool, msg: str) -> str:
+    import html
+    return ("<!doctype html><meta charset=utf-8><title>qa-agent: Jira</title>"
+            "<body style='font:16px system-ui;background:#0b1220;color:#e2e8f0;display:grid;place-items:center;height:100vh'>"
+            f"<div style='max-width:520px'><h2>{'Jira connected' if ok else 'Jira was not connected'}</h2>"
+            f"<p>{html.escape(msg)}</p></div></body>")
+
+
 class Handler(BaseHTTPRequestHandler):
     def log_message(self, *a):
         pass
@@ -441,6 +473,16 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(200, memory_list())
             if parts == ["api", "settings"]:
                 return self._send(200, settings_api.get_settings())
+            if parts == ["api", "jira", "oauth", "status"]:
+                return self._send(200, jira_oauth.status(_jira_allow_post()))
+            if parts == ["api", "jira", "oauth", "callback"]:
+                # Atlassian sends the browser here. No Origin rule applies to a navigation; the one-shot state does.
+                # The redirect is always http://127.0.0.1:<port>, so a real callback only comes from this computer.
+                if not _loopback_peer(self.client_address[0]):
+                    return self._send(403, _oauth_page(False, "Sign-in replies are only taken from this computer."),
+                                      "text/html; charset=utf-8")
+                ok, msg = jira_oauth.FLOW.complete(q)
+                return self._send(200 if ok else 400, _oauth_page(ok, msg), "text/html; charset=utf-8")
             if len(parts) >= 3 and parts[:2] == ["api", "runs"]:
                 d = self._run(parts[2])
                 if not d:
@@ -541,7 +583,31 @@ class Handler(BaseHTTPRequestHandler):
                 why = self._local_json()
                 if why:
                     return self._send(403, {"error": why})
-                return self._send(200, settings_api.test_connection(parts[3]))
+                return self._send(200, settings_api.test_connection(parts[3], str(b.get("auth") or "") or None))
+            if parts == ["api", "jira", "oauth", "start"]:
+                why = self._local_json() or (None if _loopback_host(self.headers.get("Host", ""))
+                                             else "open the web UI at http://127.0.0.1:<port> to connect Jira")
+                if why:
+                    return self._send(403, {"error": why})
+                from ..config import Settings
+                st = Settings.load()
+                port = (self.headers.get("Host") or "").rsplit(":", 1)[-1]
+                if not port.isdigit():
+                    return self._send(400, {"error": "open the web UI by its address (host:port) to connect Jira"})
+                try:
+                    url = jira_oauth.FLOW.start(f"http://127.0.0.1:{port}{jira_oauth.CALLBACK_PATH}",
+                                                mcp_url=st.jira_mcp_url or jira_oauth.MCP_URL, allow_send=st.jira_allow_post,
+                                                jira_url=st.jira_url, cloud_id=st.jira_cloud_id)
+                except jira_oauth.OAuthUnavailable as e:
+                    return self._send(409, {"error": str(e)})
+                return self._send(200, {"authorize_url": url})
+            if parts == ["api", "jira", "oauth", "disconnect"]:
+                why = self._local_json() or (None if _loopback_host(self.headers.get("Host", ""))
+                                             else "open the web UI at http://127.0.0.1:<port> to connect Jira")
+                if why:
+                    return self._send(403, {"error": why})
+                jira_oauth.disconnect()
+                return self._send(200, {"ok": True, **jira_oauth.status(_jira_allow_post())})
             if parts == ["api", "start"]:
                 if any(j.proc.poll() is None for j in JOBS.values()):
                     return self._send(409, {"error": "a run is already going; stop it or wait for it to finish"})

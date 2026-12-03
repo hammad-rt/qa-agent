@@ -23,12 +23,32 @@ def get_settings() -> dict:
                 f["masked"] = MASK if f.get("set") else ""
     view["status"] = {s: _status(view, s) for s in SECTIONS}
     view["jira_allow_post"] = bool(_fields(view)["jira.allow_post"]["value"])      # for the run page
+    from ..preflight import jira_oauth
+    view["jira_oauth"] = jira_oauth.status(view["jira_allow_post"])                # never a token or client secret
+    view["jira_oauth"]["auth_method"] = _jira_auth_source(view)
+    if view["jira_oauth"]["connected"] and view["status"]["jira"] == "not_configured" \
+            and _fields(view)["jira.auth"]["value"] in ("auto", "oauth"):
+        view["status"]["jira"] = "configured"
     view["applies"] = "Saved settings apply to the next run you start; a run already going keeps what it started with."
     return view
 
 
 def _fields(view: dict) -> dict:
     return {f["key"]: f for g in view["groups"] for f in g["fields"]}
+
+
+def _jira_auth_source(view: dict) -> str:
+    """Which credential Jira will use right now: oauth | token | pat | none."""
+    f = _fields(view)
+    from ..preflight import jira_oauth
+    forced = f["jira.auth"]["value"]
+    if forced != "auto":
+        return forced
+    if jira_oauth.is_connected():
+        return "oauth"
+    if f["jira.api_token"].get("set") and f["jira.email"].get("value"):
+        return "token"
+    return "pat" if f["jira.pat_token"].get("set") else "none"
 
 
 def _status(view: dict, section: str) -> str:
@@ -68,10 +88,14 @@ def save_settings(body: dict) -> dict:
     return {"ok": True, **get_settings()}
 
 
-def test_connection(section: str) -> dict:
-    """One read-only request against the saved settings. Replies never contain a secret."""
+def test_connection(section: str, auth: str | None = None) -> dict:
+    """One read-only request against the saved settings. Replies never contain a secret.
+    auth (Jira only): token | pat | oauth tests that one sign-in method alone, whatever the saved choice."""
     from ..config import Settings
     st = Settings.load()
+    if section == "jira" and auth in ("oauth", "token", "pat"):
+        import dataclasses
+        st = dataclasses.replace(st, jira_auth=auth)
     try:
         if section == "model":
             msg = _test_model(st)

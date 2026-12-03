@@ -57,6 +57,9 @@ FIELDS: tuple[Field, ...] = (
     Field("jira.url", "JIRA_URL", "Jira site URL", "url", ""),
     Field("jira.mode", "JIRA_MODE", "Connection", "choice", "auto", ("auto", "mcp", "rest", "cloud-rest"),
           "auto: *.atlassian.net uses the Atlassian Rovo MCP server, anything else REST v2 (Server/Data Center)."),
+    Field("jira.auth", "JIRA_AUTH", "Sign-in method", "choice", "auto", ("auto", "oauth", "token", "pat"),
+          "auto: the Connect Jira sign-in if connected, else the API token, else the personal access token. "
+          "Pick one to force it (no fallback to the others)."),
     Field("jira.email", "JIRA_EMAIL", "Atlassian account email (Cloud)", "text", ""),
     Field("jira.api_token", "JIRA_API_TOKEN", "Atlassian API token (Cloud)", "secret", ""),
     Field("jira.pat_token", "JIRA_PAT_TOKEN", "Personal access token (Server/Data Center)", "secret", ""),

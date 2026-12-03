@@ -131,6 +131,11 @@ input[type=checkbox]{width:16px;height:16px;accent-color:var(--acc);cursor:point
 .sec input.secretin{font-family:var(--mono)}
 .sec footer{display:flex;gap:8px;align-items:center;padding:10px 16px;border-top:1px solid var(--line)}
 .res{font-size:12.5px}.res.ok{color:var(--ok)}.res.bad{color:var(--bad)}
+.jc{display:grid;gap:8px;padding:12px 14px;border:1px solid #1e3a5f;background:#0f1d36;border-radius:var(--r)}
+.jc .jr{display:flex;gap:8px 12px;align-items:center;flex-wrap:wrap;justify-content:flex-start}.jc b{font-size:14px}.jc a,.jfb a{color:var(--acc)}
+.jfb{border:1px solid var(--line2);border-radius:var(--r-sm);background:#0a0f1c}.jfb>summary{cursor:pointer;padding:10px 12px;font-weight:600;font-size:13.5px}
+.jfb .jfbd{display:grid;gap:14px;padding:4px 12px 14px}.jfb .jm{display:grid;gap:8px;padding:10px 12px;border:1px solid var(--line);border-radius:var(--r-sm)}
+.jfb ol{margin:0;padding-left:18px;font-size:12.5px;color:var(--mute);display:grid;gap:3px}.jfb .jt{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
 .sw{display:flex;align-items:flex-start;gap:12px;padding:10px 12px;border:1px solid var(--line2);border-radius:var(--r-sm);background:#0a0f1c}
 .sw .tg{width:40px;min-width:40px;height:22px;min-height:22px;border-radius:999px;background:#334155;position:relative;padding:0;border:0;margin-top:2px;flex:0 0 40px}
 .sw .tg::after{content:"";position:absolute;top:3px;left:3px;width:16px;height:16px;border-radius:50%;background:#cbd5e1;transition:left var(--t)}
@@ -430,8 +435,7 @@ const SET_SECTIONS=[
  {id:'report',title:'Report & email',pick:f=>f.key.startsWith('report.')},
  {id:'captcha',title:'CAPTCHA',pick:f=>f.key.startsWith('captcha.')}];
 const SET_HINTS={'redmine.api_key':'Bug drafts and generated cases are posted as the Redmine user who owns this API key, and only after you approve each post. This is not a per-run choice.',
- 'jira.mode':'Auto: *.atlassian.net uses the Rovo MCP server; any other site uses REST v2 with a personal access token.',
- 'jira.api_token':'Scopes: read:jira:agent-interface, search:jira:agent-interface (+ write:jira:agent-interface only to send results). An org admin must allow API-token auth for the Rovo MCP server.'};
+ 'jira.mode':'Auto: *.atlassian.net uses the Rovo MCP server; any other site uses REST v2 with a personal access token.'};
 const JIRA_MODES={auto:'Auto (from the site URL)',mcp:'Cloud: Atlassian Rovo MCP server','cloud-rest':'Cloud: REST v3',rest:'Server / Data Center: REST v2'};
 let SET={data:null,edits:{},reset:new Set(),tests:{},open:false,msg:''};
 const sfid=k=>'f_'+k.replace(/\W/g,'_');
@@ -458,7 +462,46 @@ function setField(f){const id=sfid(f.key),cur=f.key in SET.edits?SET.edits[f.key
 function setSwitch(f){const on=f.key in SET.edits?SET.edits[f.key]:f.value;
  return `<div class="sw"><button type="button" class="tg" role="switch" aria-checked="${on?'true':'false'}" aria-label="${esc(f.label)}" onclick="setToggle('${f.key}')"></button><div><b>${esc(f.label)}</b><span class="mute">Off: results stay in the agent (run folder, report, this UI). On: a Jira run page can send one results comment to the existing issue after you approve it. Issues and test cases are never created. This applies to every Jira run.</span></div></div>`}
 function setToggle(k){const f=setFields()[k];const on=k in SET.edits?SET.edits[k]:f.value;SET.edits[k]=!on;setRender()}
+
+const JIRA_AUTH_LABEL={oauth:'Connect Jira sign-in (OAuth)',token:'Cloud API token',pat:'Personal access token (Server/DC)',none:'nothing set yet'};
+const JIRA_LINKS={tokens:'https://id.atlassian.com/manage-profile/security/api-tokens',rovoTok:'https://support.atlassian.com/atlassian-rovo-mcp-server/docs/configuring-authentication-via-api-token/',dcPat:'https://confluence.atlassian.com/enterprise/using-personal-access-tokens-1026032365.html'};
+function jiraTestBtn(auth){const k='jira:'+auth,t=SET.tests[k];return `<div class="jt"><button type="button" onclick="setTest('jira','${auth}')"><svg class="i" viewBox="0 0 24 24"><path d="M22 12h-4l-3 9L9 3l-3 9H2"/></svg>Test connection</button><span class="res ${t?(t.ok?'ok':'bad'):'mute'}" role="status">${t?esc(t.message):'Tests this sign-in method alone, with the saved settings.'}</span></div>`}
+function jiraConnectCard(){const o=SET.data.jira_oauth||{},m=SET.jiraMsg;
+ const who=o.connected?`<b>Connected</b> as ${esc(o.account||'your Atlassian account')}${o.site?' · '+esc(o.site):''}${o.site_url?` <span class="mute">(${esc(o.site_url)})</span>`:''}`:'<b>Not connected</b>';
+ const src=`<span class="mute">Runs use: ${esc(JIRA_AUTH_LABEL[o.auth_method]||o.auth_method||'nothing set yet')}</span>`;
+ let line='';if(o.pending)line=`<span class="res mute" role="status">Waiting for you to finish signing in at Atlassian in the other tab\u2026 ${SET.jiraUrl?`<a href="${esc(SET.jiraUrl)}" target="_blank" rel="noopener">Open the sign-in page</a>`:''}</span>`;
+ else if(o.error)line=`<span class="res bad" role="alert">${esc(o.error)}</span>`;else if(m)line=`<span class="res ${m.ok?'ok':'bad'}" role="status">${esc(m.text)}</span>`;
+ if(o.needs_reconnect_for_send)line+=`<span class="res bad" role="status">Sending results is on, but this sign-in was granted without the write scope. Click Reconnect to grant it.</span>`;
+ const off=o.available===false?'<span class="res bad">The settings file is off, so Connect Jira is unavailable. Use an API token below.</span>':'';
+ return `<div class="jc" id="jiraConnect"><div class="jr"><span>${who}</span>${src}</div>
+  <div class="mute" style="font-size:12.5px">Sign in with Atlassian in your browser, with the official Atlassian Rovo MCP server. No token to copy. The sign-in is saved for your user only, outside the project folder (readable only by you), and read-only unless you turn on sending below.</div>
+  <div class="jr"><button type="button" class="pri" onclick="jiraConnect()" ${o.pending?'disabled':''}>${o.connected?'Reconnect Jira':'Connect Jira'}</button>${o.connected?'<button type="button" class="dan" onclick="jiraDisconnect()">Disconnect</button>':''}${jiraTestBtn('oauth')}</div>${line}${off}
+  <details class="mute" style="font-size:12.5px"><summary>If Atlassian says your organization must authorize the redirect</summary><div style="margin-top:6px">The sign-in comes back to this app on your own computer (an address starting <code>http://127.0.0.1:</code>). If your Atlassian org blocks that, an org admin must allow it in Atlassian Administration &rsaquo; Rovo &rsaquo; Rovo MCP server &rsaquo; Domain settings. Or use the API token fallback below, which an admin must also have enabled for Rovo MCP.</div></details></div>`}
+function jiraFallback(by){const F=k=>setField(by[k]);
+ return `<details class="jfb" id="jiraFallback" ${SET.jiraFbOpen?'open':''} ontoggle="SET.jiraFbOpen=this.open"><summary>Use an API token or a personal access token instead (fallback)</summary><div class="jfbd">
+  <div class="two">${F('jira.auth')}${F('jira.mode')}</div>
+  <div class="jm"><b>Atlassian Cloud: API token</b><ol>
+   <li>Open <a href="${JIRA_LINKS.tokens}" target="_blank" rel="noopener">id.atlassian.com &rsaquo; Security &rsaquo; API tokens</a> and choose <b>Create API token with scopes</b>.</li>
+   <li>Pick the Jira scopes <code>read:jira:agent-interface</code> and <code>search:jira:agent-interface</code>. Add <code>write:jira:agent-interface</code> only if you will send results to Jira.</li>
+   <li>Copy the token into the field below, with the email of the Atlassian account that owns it.</li>
+   <li>An org admin must have switched on API-token authentication for the Rovo MCP server (Atlassian Administration &rsaquo; Rovo &rsaquo; Rovo MCP server). <a href="${JIRA_LINKS.rovoTok}" target="_blank" rel="noopener">How it works</a>.</li></ol>
+   <div class="two">${F('jira.email')}${F('jira.api_token')}</div>${jiraTestBtn('token')}</div>
+  <div class="jm"><b>Jira Server / Data Center: personal access token (REST v2)</b><ol>
+   <li>In Jira open your profile &rsaquo; <b>Personal Access Tokens</b> &rsaquo; <b>Create token</b>. <a href="${JIRA_LINKS.dcPat}" target="_blank" rel="noopener">Atlassian's guide</a>.</li>
+   <li>Give it a name and an expiry, then copy it into the field below (it is shown once).</li>
+   <li>Set the Jira site URL above to your Jira address and the connection to Server / Data Center (or leave it on Auto).</li></ol>
+   ${F('jira.pat_token')}${jiraTestBtn('pat')}</div></div></details>`}
+function setJiraSection(fs){const by={};fs.forEach(f=>by[f.key]=f);
+ return [jiraConnectCard(),setField(by['jira.url']),jiraFallback(by),by['jira.allow_post']?setSwitch(by['jira.allow_post']):''].join('')}
+async function jiraPoll(){SET.jiraPoll=true;try{for(let i=0;i<150;i++){await new Promise(r=>setTimeout(r,2000));if(!SET.open)break;const o=await setApi('GET','/api/jira/oauth/status');SET.data.jira_oauth={...SET.data.jira_oauth,...o};
+  if(!o.pending){if(o.connected&&!o.error)SET.jiraMsg={ok:true,text:'Jira is connected.'};try{const d=await setApi('GET','/api/settings');SET.data.jira_oauth=d.jira_oauth;SET.data.status=d.status}catch(e){}setRender();break}setRender()}}finally{SET.jiraPoll=false}}
+async function jiraConnect(){if(setDirty()){SET.jiraMsg={ok:false,text:'Save your changes first: Connect Jira uses the saved settings.'};setRender();return}
+ SET.jiraMsg=null;SET.jiraUrl='';try{const r=await setApi('POST','/api/jira/oauth/start',{});SET.jiraUrl=r.authorize_url;SET.data.jira_oauth={...SET.data.jira_oauth,pending:true,error:''};setRender();window.open(r.authorize_url,'_blank','noopener');if(!SET.jiraPoll)jiraPoll()}
+ catch(e){SET.jiraMsg={ok:false,text:e.message||String(e)};setRender()}}
+async function jiraDisconnect(){if(!confirm('Disconnect Jira? The saved sign-in is deleted from this computer. You can also revoke the app at id.atlassian.com under connected apps.'))return;
+ try{const r=await setApi('POST','/api/jira/oauth/disconnect',{});SET.data.jira_oauth={...SET.data.jira_oauth,...r};SET.jiraMsg={ok:true,text:'Disconnected.'};const d=await setApi('GET','/api/settings');SET.data.jira_oauth=d.jira_oauth;SET.data.status=d.status}catch(e){SET.jiraMsg={ok:false,text:e.message||String(e)}}setRender()}
 function setSection(sec){const fs=SET.data.groups.flatMap(g=>g.fields).filter(sec.pick);if(!fs.length)return '';
+ if(sec.id==='jira')return `<section class="sec" id="sec_jira"><header><h3>${esc(sec.title)}</h3><span class="sp"></span>${setPill(sec)}</header><div class="bd">${setJiraSection(fs)}</div></section>`;
  const rows=[];let pend=[];const per=sec.id==='jobs'?3:2;const flush=()=>{if(pend.length){rows.push(`<div class="${per==3?'three':'two'}">${pend.join('')}</div>`);pend=[]}};
  fs.forEach(f=>{if(f.key==='jira.allow_post'){flush();rows.push(setSwitch(f));return}
   if(['redmine.url','redmine.api_key','llm.base_url','jira.url'].includes(f.key)){flush();rows.push(setField(f));return}
@@ -479,9 +522,10 @@ async function setSave(){if(!setDirty()){$('#setMsg').textContent='Nothing to sa
  try{const r=await setApi('PUT','/api/settings',{values,reset:[...SET.reset]});SET.data=r;SET.edits={};SET.reset=new Set();SET.tests={};SET.msg='Saved. Applies to the next run you start.';setRender();$('#setMsg').textContent=SET.msg}
  catch(e){$('#setMsg').textContent='Not saved: '+(e.message||e)}finally{$('#setSave').disabled=false}}
 function setDiscard(){SET.edits={};SET.reset=new Set();$('#setMsg').textContent='';setRender()}
-async function setTest(section){if(setDirty()){SET.tests[section]={ok:false,message:'Save first: Test connection uses the saved settings.'};setRender();return}
- SET.tests[section]={ok:true,message:'Testing\u2026'};setRender();
- try{SET.tests[section]=await setApi('POST','/api/settings/test/'+section,{})}catch(e){SET.tests[section]={ok:false,message:'Test failed: '+(e.message||e)}}setRender()}
+async function setTest(section,auth){const k=auth?section+':'+auth:section;
+ if(setDirty()){SET.tests[k]={ok:false,message:'Save first: Test connection uses the saved settings.'};setRender();return}
+ SET.tests[k]={ok:true,message:'Testing\u2026'};setRender();
+ try{SET.tests[k]=await setApi('POST','/api/settings/test/'+section,auth?{auth}:{})}catch(e){SET.tests[k]={ok:false,message:'Test failed: '+(e.message||e)}}setRender()}
 function showSettings(on){const run=document.querySelector('main:not(#setMain)');SET.open=on;
  run.style.display=on?'none':'';$('#setMain').style.display=on?'':'none';$('#setBtn').classList.toggle('on',on);$('#setBtn').setAttribute('aria-pressed',on?'true':'false');
  if(on){cur=null;loadRuns();setLoad()}}

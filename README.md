@@ -136,7 +136,13 @@ and keeps the results in the run folder, report and web UI. It never creates iss
     .venv/bin/python -m agent_tester bugs runs/<PROJ-123 run folder> --post   # send it: one comment, asks first
 
 - Pack: list the Jira project keys under `jira: {project_keys: [PROJ]}` in pack.yaml (a `redmine` block is then optional).
-- Cloud (`*.atlassian.net`): the official Atlassian Rovo MCP server with `JIRA_EMAIL` + `JIRA_API_TOKEN`. An org
+- Cloud (`*.atlassian.net`), recommended: Settings > Jira > **Connect Jira** signs in with the official Atlassian Rovo MCP
+  server in your browser (OAuth 2.1: dynamic client registration, PKCE; no token to paste). The sign-in is kept per user
+  in `jira_oauth.json` next to the settings file (0600) and refreshed automatically; **Disconnect** deletes it. The
+  redirect is `http://127.0.0.1:<port>/api/jira/oauth/callback`; if your org blocks it, an admin must allow it under
+  Atlassian Administration > Rovo > Rovo MCP server > Domain settings. `JIRA_AUTH` picks the credential: `auto` is
+  Connect Jira > API token > PAT; `oauth`, `token` or `pat` force one.
+- Cloud fallback: the Rovo MCP server with `JIRA_EMAIL` + `JIRA_API_TOKEN`. An org
   admin must allow API-token auth (Atlassian Administration > Rovo > Rovo MCP server > Authentication). Token scopes:
   `read:jira:agent-interface`, `search:jira:agent-interface`; add `write:jira:agent-interface` only to send results.
   `JIRA_MODE=cloud-rest` uses REST v3 with the same email and token instead.

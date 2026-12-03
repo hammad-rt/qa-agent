@@ -688,7 +688,7 @@ class TesterSession:
                 return {"error": str(e)}
             return {"restored_ok": r["verified"], "original": r["original"]}
 
-        def create_tool(name: str, purpose: str, script: str, params_json: str = "{}", changes_data: bool = False,
+        async def create_tool(name: str, purpose: str, script: str, params_json: str = "{}", changes_data: bool = False,
                         action_type: str = "") -> dict:
             """Ask for a new tool when no existing tool can do what a step needs (e.g. drag and drop a file, read a
             canvas value, press a key combination on one field). script is ONE Playwright function:
@@ -698,7 +698,7 @@ class TesterSession:
             approves it; once approved, call run_helper(name, params_json) to use it (later runs have it too).
             No secrets, cookies, network calls, page navigation or logout. At most 2 per case."""
             from .. import gen_tools
-            from ..auto import ask_line, is_auto
+            from ..auto import is_auto
             s.drafted = getattr(s, "drafted", 0) + 1
             if s.drafted > 2:
                 return {"error": "tool request limit reached for this case; carry on without it or finish(stuck=True)"}
@@ -719,12 +719,17 @@ class TesterSession:
             ans = ""
             if not (is_auto() and os.environ.get("QA_WEB") != "1" and not (sys.stdin and sys.stdin.isatty())):
                 try:
-                    ans = ask_line(f"\n[{s.case_id}] The tester asks for a new tool '{name}': {redact(purpose)}\n"
-                                   f"  Inputs: {json.dumps(params)}" + (f"\n  Changes data: yes ({action_type})" if changes_data else "")
-                                   + f"\n----- script -----\n{script}\n------------------\n"
-                                   "  Approve this tool? [y/N]: ").strip().lower()
+                    ans = await TesterSession.wait_for_user(
+                        s, f"\n[{s.case_id}] The tester asks for a new tool '{name}': {redact(purpose)}\n"
+                        f"  Inputs: {json.dumps(params)}" + (f"\n  Changes data: yes ({action_type})" if changes_data else "")
+                        + f"\n----- script -----\n{script}\n------------------\n"
+                        "  Approve this tool? [y/N]: ")
                 except EOFError:
                     ans = ""
+                if isinstance(ans, dict):             # a guidance note ended the wait: nothing was approved or saved
+                    s.drafted -= 1
+                    return ans
+                ans = ans.strip().lower()
             approved = ans in ("y", "yes")
             path = gen_tools.save(root, name, src, approved)
             s.state.log_action(case_id=s.case_id, app=s.app, tool="create_tool",

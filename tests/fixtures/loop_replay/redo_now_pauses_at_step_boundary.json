@@ -1,0 +1,89 @@
+{
+  "id": "redo_now_pauses_at_step_boundary",
+  "source": {
+    "note": "Synthetic: a 'now' redo of TC1 arrives right after TC2 marked step 1; TC2 pauses at that boundary and keeps its step."
+  },
+  "app": "portal",
+  "case_id": "TC2",
+  "title": "Second case",
+  "area": "portal_shipping_only",
+  "expected": "Totals are unchanged.",
+  "steps": [
+    {
+      "n": 1,
+      "text": "Open the order",
+      "app": "portal"
+    },
+    {
+      "n": 2,
+      "text": "Read the totals",
+      "app": "portal"
+    }
+  ],
+  "queue": {
+    "cases": [
+      "TC1",
+      "TC2",
+      "TC3"
+    ],
+    "done": [
+      "TC1"
+    ],
+    "running": "TC2"
+  },
+  "events": [
+    {
+      "before_call": 2,
+      "queue_request": {
+        "op": "redo",
+        "case": "TC1",
+        "mode": "now",
+        "reason": "user pressed Redo now"
+      }
+    }
+  ],
+  "pages": {
+    "home": "### Page\n- Page URL: https://portal.example.test/home\n- Page Title: Example Store | Home\n### Snapshot\n```yaml\n- generic [active] [ref=e1]:\n  - heading \"Home\" [ref=e2]\n```"
+  },
+  "calls": [
+    {
+      "tool": "browser_snapshot",
+      "args": {},
+      "page": "home"
+    },
+    {
+      "tool": "mark_step",
+      "args": {
+        "n": 1,
+        "reason": ""
+      }
+    },
+    {
+      "tool": "browser_snapshot",
+      "args": {},
+      "page": "home"
+    },
+    {
+      "tool": "mark_step",
+      "args": {
+        "n": 2,
+        "reason": ""
+      }
+    }
+  ],
+  "expect": {
+    "verdict": null,
+    "paused": true,
+    "finished": true,
+    "stuck": false,
+    "stopped_by_code": true,
+    "tool_calls": 2,
+    "logged_tools": [
+      "paused"
+    ],
+    "queue_status": {
+      "TC1": "queued",
+      "TC2": "running"
+    }
+  }
+}

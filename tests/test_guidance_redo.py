@@ -76,41 +76,55 @@ class RedoDetect(unittest.TestCase):
             st.set_plan(_plan())
             st.set_result(CaseResult(case_id="E1", verdict="PASS"))
             self.assertIsNone(G.pending_redo(st, st.plan))
-            self.assertIsNone(G.apply_redo(st, st.plan))
+            self.assertEqual(G.infer_redo(st, st.plan), 0)
             self.assertEqual(st.result("E1").verdict, "PASS")
             self.assertEqual(G.undelivered_guidance(st, st.plan), [])
 
-    def test_apply_redo_reopens_dependents_once(self):
+    def test_infer_redo_queues_dependents_once_and_keeps_the_result(self):
+        from agent_tester import case_queue as CQ
         with tempfile.TemporaryDirectory() as d:
             st = RunState(Path(d) / "run")
             plan = _plan()
             st.set_plan(plan)
             st.set_result(CaseResult(case_id="E1", verdict="BLOCKED"))
             st.set_result(CaseResult(case_id="E2", verdict="BLOCKED"))
+            CQ.ensure(st, plan)
             _write_notes(st, "redo E1")
-            queued = G.apply_redo(st, plan)
-            self.assertEqual(queued, ["E1", "E2"])
-            self.assertIsNone(st.result("E1"))
-            self.assertEqual(st.data["previous_attempts"]["E1"][0]["verdict"], "BLOCKED")
-            self.assertIn("redo E1", (st.data.get("case_guidance") or {}).get("E1") or [])
-            # Same note must not redo twice.
-            self.assertIsNone(G.apply_redo(st, plan))
+            self.assertEqual(G.infer_redo(st, plan), 1)             # one request; E2 depends on E1 and comes with it
+            queued = [e for e in CQ.entries(st) if e["status"] == "queued"]
+            self.assertEqual([e["case_id"] for e in queued], ["E1", "E2", "B9"])
+            self.assertEqual(st.result("E1").verdict, "BLOCKED")        # the last verdict shows until the redo lands
+            self.assertIn("redo E1", queued[0]["guidance"])
+            self.assertEqual(G.infer_redo(st, plan), 0)                 # same note must not redo twice
+
+    def test_a_note_without_a_redo_verb_queues_nothing(self):
+        from agent_tester import case_queue as CQ
+        with tempfile.TemporaryDirectory() as d:
+            st = RunState(Path(d) / "run")
+            plan = _plan()
+            st.set_plan(plan)
+            st.set_result(CaseResult(case_id="E1", verdict="PASS"))
+            CQ.ensure(st, plan)
+            _write_notes(st, "E1 was fine")
+            self.assertIsNone(G.pending_redo(st, plan))
+            self.assertEqual(G.infer_redo(st, plan), 0)
 
     def test_batch_notes_go_to_the_redone_case(self):
+        from agent_tester import case_queue as CQ
         with tempfile.TemporaryDirectory() as d:
             st = RunState(Path(d) / "run")
             plan = _tc_plan()
             st.set_plan(plan)
             st.set_result(CaseResult(case_id="TC1", verdict="AGENT INCOMPLETE"))
+            CQ.ensure(st, plan)
             _write_notes(st,
                          "use another order it doesn't have to be the one already used",
                          "so redo TC1")
-            queued = G.apply_redo(st, plan)
-            self.assertEqual(queued[0], "TC1")
-            texts = (st.data.get("case_guidance") or {}).get("TC1") or []
+            self.assertEqual(G.infer_redo(st, plan), 1)
+            texts = [e for e in CQ.entries(st) if e["status"] == "queued" and e["kind"] == "redo"][0]["guidance"]
             self.assertTrue(any("so redo TC1" in t for t in texts))
             self.assertTrue(any("another order" in t for t in texts))
-            self.assertIsNone(G.apply_redo(st, plan))
+            self.assertEqual(G.infer_redo(st, plan), 0)
 
     def test_undelivered_listed(self):
         with tempfile.TemporaryDirectory() as d:
@@ -201,7 +215,7 @@ class RedoRunLoop(unittest.TestCase):
             self.assertEqual(st.result("TC1").note, "redone")
             self.assertEqual(st.data["previous_attempts"]["TC1"][0]["verdict"], "AGENT INCOMPLETE")
             labels = " ".join(c["label"] for c in st.data.get("checkpoints") or [])
-            self.assertIn("Redo requested by guidance: TC1 queued", labels)
+            self.assertIn("queued: redo TC1", labels)
             log = (st.dir / "progress.log").read_text() if (st.dir / "progress.log").exists() else ""
             notes = " ".join(st.data.get("notes") or [])
             self.assertTrue(
@@ -210,10 +224,11 @@ class RedoRunLoop(unittest.TestCase):
             saved = json.loads((st.dir / "state.json").read_text())
             self.assertEqual(saved["results"]["TC1"]["verdict"], "PASS")
             self.assertEqual(saved["previous_attempts"]["TC1"][0]["verdict"], "AGENT INCOMPLETE")
-            self.assertTrue(any("TC1 queued" in (c.get("label") or "") for c in saved["checkpoints"]))
+            self.assertTrue(any("redo TC1" in (c.get("label") or "") for c in saved["checkpoints"]))
 
-    def test_stuck_case_pauses_so_an_earlier_case_can_rerun(self):
-        """TC1 is done; TC2 is stuck waiting; 'redo TC1' ends TC2 as PARTIAL and TC1 runs next."""
+    def test_a_redo_note_while_a_case_waits_never_ends_that_case(self):
+        """'redo TC1' typed while TC2 waits for an answer: TC2 finishes with its own verdict (it is not turned into
+        PARTIAL or skipped), then TC1 runs again, then TC3."""
         with tempfile.TemporaryDirectory() as d:
             st = RunState(Path(d) / "run")
             plan = _tc_plan()
@@ -228,17 +243,13 @@ class RedoRunLoop(unittest.TestCase):
                 if cid == "TC2":
                     _write_notes(state, "redo TC1")
                     sess = TesterSession.__new__(TesterSession)
-                    sess.state = state
-                    sess.case_id = "TC2"
-                    sess.app = app
+                    sess.state, sess.case_id, sess.app = state, "TC2", app
                     sess.result = StepResult(case_id="TC2", app=app)
-                    sess.finished = False
-                    hit = sess._pending_redo_hit()
-                    self.assertIsNotNone(hit)
-                    out = sess._end_paused_for_redo(hit)
-                    self.assertIn("paused for requested redo", out["error"])
-                    order.append("TC2-paused")
-                    return sess.result
+                    sess.finished, sess.brief = False, {"case_id": "TC2"}
+                    self.assertIsNone(sess._new_guidance())          # applied to the queue, not delivered to TC2
+                    self.assertFalse(sess._pause_poll(wake=True))    # after_current: nothing to pause for
+                    order.append("TC2")
+                    return StepResult(case_id="TC2", app=app, steps_done=[1])
                 if cid == "TC1":
                     order.append("TC1-redo")
                     return StepResult(case_id="TC1", app=app, notes="redo")
@@ -249,13 +260,12 @@ class RedoRunLoop(unittest.TestCase):
                 return CaseResult(case_id=brief["case_id"], verdict="PASS")
 
             results = run_plan(plan, st, {"crm": tester}, judge)
-            self.assertEqual(order, ["TC1-first", "TC2-paused", "TC1-redo", "TC3"])
-            self.assertEqual(results["TC2"].verdict, "PARTIAL")
-            self.assertIn("paused for requested redo of TC1", results["TC2"].note)
+            self.assertEqual(order, ["TC1-first", "TC2", "TC1-redo", "TC3"])
+            self.assertEqual(results["TC2"].verdict, "PASS")
             self.assertEqual(st.result("TC1").verdict, "PASS")
             self.assertTrue(st.data["previous_attempts"]["TC1"])
             labels = " ".join(c["label"] for c in st.data.get("checkpoints") or [])
-            self.assertIn("paused for requested redo of TC1", labels)
+            self.assertIn("queued: redo TC1", labels)
 
     def test_no_redo_note_keeps_plan_order(self):
         with tempfile.TemporaryDirectory() as d:

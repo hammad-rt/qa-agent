@@ -3,6 +3,11 @@
 # below is the pack's own wording. Only server-side steps belong here: a browser
 # hard-reload cannot change the server's ?v= token, so it would always look stale.
 # {base} is not interpolated here: `app` + `path` is joined with the run's app URL.
+# Off by default. SuiteCRM's ?v= token does not change after Quick Repair
+# (js_custom_version is unchanged), so enabling this would hide real FAILs
+# on JS/CSS/template cases. Set enabled: true only when the pack's asset
+# markers actually change after a listed reset step.
+enabled: false
 reset_steps:
   - "Quick Repair"
   - "Rebuild Extensions"

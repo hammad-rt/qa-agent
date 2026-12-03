@@ -161,6 +161,11 @@ def record_markers(state, *, before: Iterable[str] | None = None,
     return data
 
 
+def is_enabled(pack=None) -> bool:
+    """Verdict changes are off unless the pack sets cache_probe.enabled: true."""
+    return _pack_config(pack).get("enabled") is True
+
+
 def markers_unchanged(state) -> bool | None:
     """True if before and after were recorded and are equal; None if a side is missing."""
     data = (getattr(state, "data", None) or {}).get("cache_proof") or {}
@@ -169,13 +174,16 @@ def markers_unchanged(state) -> bool | None:
     return list(data.get("before") or []) == list(data.get("after") or [])
 
 
-def apply_verdict(result, brief: dict, state) -> object:
+def apply_verdict(result, brief: dict, state, pack=None) -> object:
     """If a JS/CSS/template case FAILED (or was PARTIAL) with an unchanged asset token,
     replace the verdict with NOT VERIFIED (cache) and keep the judge's call in the note.
 
-    PASS is never overridden: the new behaviour was seen working, so stale assets
-    cannot explain it. It only gets a note.
+    Off unless the pack sets cache_probe.enabled: true (default false). PASS is never
+    overridden: the new behaviour was seen working, so stale assets cannot explain it.
+    It only gets a note.
     """
+    if not is_enabled(pack):
+        return result
     if not is_cache_sensitive_case(brief):
         return result
     if markers_unchanged(state) is not True:

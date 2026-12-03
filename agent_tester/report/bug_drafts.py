@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+from .. import case_queue as CQ
 from ..redact import redact
 
 SEVERITY_ORDER = {"Critical": 0, "High": 1, "Medium": 2, "Low": 3, None: 4}
@@ -34,7 +35,8 @@ def build_drafts(state, pack) -> dict:
             "environment": f"{plan.env}: " + ", ".join(f"{a} {u}" for a, u in envs.items() if u),
             "steps": steps, "expected": r.expected or (case.expected if case else ""), "actual": r.actual,
             "values": r.values, "evidence": r.evidence, "linked_cases": [cid], "task_id": plan.task_id,
-            "what_this_means": r.note or "", "status": "draft", "posted_issue": None,
+            "what_this_means": (r.note or "") + (f" (latest attempt; all attempts: {CQ.attempts_line(state, cid)})"
+                                                 if CQ.attempts_line(state, cid) else ""), "status": "draft", "posted_issue": None,
             "generated_case": bool(case and case.generated),
         })
         if did not in r.bug_draft_ids:

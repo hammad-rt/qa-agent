@@ -109,6 +109,8 @@ class StepResult(BaseModel):
     limit_hit: bool = False
     loop: bool = False                # stopped because the same call repeated without progress
     needs_login: str | None = None    # tester hit a CAPTCHA/robot check at login: a person has to log in once
+    paused: bool = False              # ended at a step boundary because a redo was requested "now": not a verdict,
+                                      # the case goes back into the queue and continues from steps_done
 
 
 class CaseResult(BaseModel):

@@ -7,6 +7,10 @@ real, so the idle-read guard, explore nudge, and loop stop can be asserted offli
 final_status() calls the same mapping coordinator._run_case uses (blocked_turn_result /
 stopped_turn_result), so a later PR that changes the mapping changes the replay too.
 
+A fixture may also carry "queue": {"cases": [...], "done": [...]} (the run's plan and finished cases) and
+"events": [{"before_call": N, "redo": {"case": "TC1", "mode": "now"}}] (a Redo click arriving before call N),
+which drives the real case queue; "expect" then takes paused, ran_tools and queued_redo.
+
 Adding a fixture: drop a scrubbed JSON file in tests/fixtures/loop_replay/ with "calls"
 (and optional "pages", "pack", "env", "apps", "expect"). fixture_paths() lists them, and
 check_expectations() asserts the "expect" block, so later PRs add cases without new code.
@@ -94,6 +98,10 @@ class ReplayOutcome:
     stopped_by_code: bool = False
     tool_results: list[dict] = field(default_factory=list)
 
+    @property
+    def ran_tools(self) -> list[str]:
+        return [x["tool"] for x in self.tool_results if not x.get("held")]
+
 
 def make_session(brief: dict, run_dir: Path, *, app: str = "portal", pack=None, env: str = "staging",
                  apps: list[str] | None = None, max_calls: int = 80, max_minutes: int = 15) -> TesterSession:
@@ -116,6 +124,25 @@ def _no_settle():
         yield
 
 
+def _setup_queue(sess: TesterSession, fix: dict) -> list[dict]:
+    """Build the run's plan, finished cases and queue for a fixture that tests redo behaviour."""
+    q = fix.get("queue")
+    if not q:
+        return []
+    from .. import case_queue
+    from ..models import CaseType, PlannedCase, Step, TestPlan
+    st = sess.state
+    st.set_plan(TestPlan(task_id=1, cases=[
+        PlannedCase(id=c, title=c, area=fix.get("area") or "a", type=CaseType.UI,
+                    steps=[Step(text=f"do {c}", app=sess.app)]) for c in q["cases"]]))
+    for cid in q.get("done") or []:
+        st.set_result(CaseResult(case_id=cid, verdict="PASS"))
+    case_queue.ensure(st, st.plan)
+    entry = next(e for e in case_queue.entries(st) if e["case_id"] == fix["case_id"] and e["status"] == "queued")
+    case_queue.start(st, entry)
+    return [dict(e) for e in fix.get("events") or []]
+
+
 def replay(fix: dict, run_dir: Path, *, pack=None) -> ReplayOutcome:
     """Drive a real TesterSession with a ScriptedModel. No LLM and no browser."""
     if pack is None and fix.get("pack"):
@@ -125,10 +152,16 @@ def replay(fix: dict, run_dir: Path, *, pack=None) -> ReplayOutcome:
         brief = brief_from_fixture(fix)
         sess = make_session(brief, run_dir, app=app, pack=pack, env=fix.get("env") or "staging",
                             apps=fix.get("apps"))
+        events = _setup_queue(sess, fix)
         model = ScriptedModel(fix.get("calls") or [])
         outcome = ReplayOutcome(session=sess, result=None, model=model)
         stopped = False
         while True:
+            for ev in [e for e in events if e["before_call"] == model.index]:
+                from .. import case_queue
+                case_queue.add_request(sess.state.dir, "redo", mode=ev["redo"].get("mode", "after_current"),
+                                       case=ev["redo"]["case"], reason="replay")
+                events.remove(ev)
             call = model.next_call()
             if call is None:
                 break
@@ -157,7 +190,7 @@ def replay(fix: dict, run_dir: Path, *, pack=None) -> ReplayOutcome:
 def check_expectations(out: ReplayOutcome, expect: dict) -> list[str]:
     """Compare a replay against a fixture's "expect" block; returns the mismatches (empty = OK).
     Keys: verdict (or null for "reaches the judge"), note_contains, limit_hit, loop, stuck,
-    finished, stopped_by_code, logged_tools (subset of action_log tools), min_held."""
+    finished, stopped_by_code, paused, ran_tools, queued_redo, logged_tools (subset of action_log tools), min_held."""
     bad: list[str] = []
     sr = out.session.result
     if "verdict" in expect:
@@ -177,6 +210,16 @@ def check_expectations(out: ReplayOutcome, expect: dict) -> list[str]:
     for t in expect.get("logged_tools") or []:
         if t not in logged:
             bad.append(f"action_log has no {t!r}")
+    if "paused" in expect and bool(sr.paused) != bool(expect["paused"]):
+        bad.append(f"paused is {sr.paused!r}")
+    if "ran_tools" in expect and out.ran_tools != expect["ran_tools"]:
+        bad.append(f"ran tools {out.ran_tools!r} != {expect['ran_tools']!r}")
+    if "queued_redo" in expect:
+        from .. import case_queue
+        got = [e["case_id"] for e in case_queue.entries(out.session.state)
+               if e["kind"] == "redo" and e["status"] == "queued"]
+        if got != expect["queued_redo"]:
+            bad.append(f"queued redo {got!r} != {expect['queued_redo']!r}")
     held = sum(1 for x in out.tool_results if x.get("held"))
     if held < int(expect.get("min_held", 0)):
         bad.append(f"only {held} held calls, expected >= {expect['min_held']}")

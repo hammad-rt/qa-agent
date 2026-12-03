@@ -4,6 +4,7 @@ from __future__ import annotations
 from collections import Counter
 
 from .. import redact
+from .. import case_queue as CQ
 from . import bug_drafts as B
 
 ORDER = ("PASS", "FAIL", "PARTIAL", "BLOCKED", "NOT VERIFIED", "NOT VERIFIED (cache)", "SKIPPED", "AGENT INCOMPLETE")
@@ -22,6 +23,9 @@ def results_comment(state, max_cases: int = 60) -> str:
     lines = ["", "Cases:"]
     for cid, r in list(results.items())[:max_cases]:
         line = f"- {cid} {titles.get(cid, '')}: {r.get('verdict', '?')}".replace("  ", " ")
+        att = CQ.attempts_line(state, cid)
+        if att:
+            line += f" [attempts: {att}{'; FLAKY' if CQ.flaky(state, cid) else ''}]"
         if r.get("verdict") != "PASS" and (r.get("actual") or r.get("note")):
             line += f" ({(r.get('actual') or r.get('note') or '').strip()[:200]})"
         lines.append(line)

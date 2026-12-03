@@ -58,10 +58,6 @@ def redo_progress_line(cases: list[str]) -> str:
     return f"Redo of {', '.join(cases)} requested by guidance; it runs next"
 
 
-def pause_for_redo_note(cases: list[str]) -> str:
-    return f"paused for requested redo of {', '.join(cases)}"
-
-
 def announce_pending_redo(state, hit: dict) -> None:
     """Write the redo progress line once per note. Safe if state has no data/save."""
     data = getattr(state, "data", None)
@@ -186,8 +182,9 @@ def held_for_redo(state, plan, case_id: str) -> set[int]:
 def pending_redo(state, plan) -> dict | None:
     """If a new guidance note asks to redo finished cases, return {note_idx, text, cases}.
 
-    Ambiguous notes that name only finished cases (no explicit redo verb) count as redo.
-    Notes already consumed (state.data['guidance_redo_done']) are skipped.
+    Only a note with a redo verb counts ("TC3 was fine" names a finished case but is not a redo). This is a
+    fallback: the Redo button on the run page is the explicit way. Notes already consumed
+    (state.data['guidance_redo_done']) are skipped.
     """
     rows = _rows(state.dir)
     data = getattr(state, "data", None) or {}
@@ -205,24 +202,20 @@ def pending_redo(state, plan) -> dict | None:
         finished_targets = sorted(t for t in targets if t in finished)
         if not finished_targets:
             continue  # still waiting for those cases to run (held by _guide_fits)
-        # Explicit redo verb, OR the note names only cases that already finished.
-        if is_redo_intent(text) or set(t.upper() for t in targets) <= set(t.upper() for t in finished):
+        if is_redo_intent(text):
             return {"note_idx": i, "text": text, "cases": finished_targets, "all_targets": sorted(targets)}
     return None
 
 
-def apply_redo(state, plan, pack_cfg: dict | None = None) -> list[str] | None:
-    """Consume one pending redo note: reopen cases (+ dependents) and mark the note (and its batch) done.
-
-    Returns the case ids to insert next-after-current, or None when nothing to do.
-    """
+def infer_redo(state, plan) -> int:
+    """Text fallback for the Redo button: a note such as "redo TC3" becomes a queued redo (shown as
+    "queued: redo TC3" with an Undo), never a silent reorder. The note and its batch go to the redo's own guidance.
+    Each note is acted on once. Returns how many redo requests were made."""
+    from . import case_queue as CQ
     hit = pending_redo(state, plan)
     if hit is None:
-        return None
+        return 0
     announce_pending_redo(state, hit)
-    roots = hit["cases"]
-    queue = dependents(plan, roots)
-    state.reopen_cases(queue)
     done = state.data.setdefault("guidance_redo_done", [])
     done.append(hit["note_idx"])
     batch = accompanying_notes(state, plan, hit)
@@ -230,29 +223,14 @@ def apply_redo(state, plan, pack_cfg: dict | None = None) -> list[str] | None:
         if i not in done:
             done.append(i)
     texts = [hit["text"]] + [txt for _, txt in batch if txt and txt != hit["text"]]
-    # Attach the redo note and any other notes in the same batch so the redo sessions see them.
-    state.data.setdefault("case_guidance", {})
-    for cid in queue:
-        bucket = state.data["case_guidance"].setdefault(cid, [])
-        for txt in texts:
-            if txt not in bucket:
-                bucket.append(txt)
-    state.data.setdefault("redos", []).append({
-        "note_idx": hit["note_idx"], "text": hit["text"], "cases": queue,
-    })
-    state.checkpoint(f"Redo requested by guidance: {', '.join(queue)} queued")
-    state.data.setdefault("notes", []).append(
-        f"Redo requested by guidance: {', '.join(queue)} queued ({hit['text'][:120]})")
-    # progress.log line (best-effort)
-    try:
-        with (state.dir / "progress.log").open("a") as f:
-            from datetime import datetime
-            f.write(f"{datetime.now().isoformat(timespec='seconds')} "
-                    f"Redo requested by guidance: {', '.join(queue)} queued\n")
-    except OSError:
-        pass
+    got = 0
+    for cid in hit["cases"]:
+        if CQ.request_redo(state, plan, cid, "after_current", f"asked in a note: {hit['text'][:80]}", "text",
+                           guidance=texts, row={"rid": f"note{hit['note_idx']}", "op": "redo", "case": cid}):
+            got += 1
+    state.data.setdefault("redos", []).append({"note_idx": hit["note_idx"], "text": hit["text"], "cases": hit["cases"]})
     state.save()
-    return queue
+    return got
 
 
 def undelivered_guidance(state, plan) -> list[dict]:

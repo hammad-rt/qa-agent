@@ -9,6 +9,7 @@ from pathlib import Path
 
 from jinja2 import Environment, select_autoescape
 
+from .. import case_queue as CQ
 from ..redact import redact
 
 ORDER = ["PASS", "FAIL", "PARTIAL", "BLOCKED", "NOT VERIFIED", "NOT VERIFIED (cache)", "SKIPPED", "AGENT INCOMPLETE"]
@@ -41,7 +42,8 @@ th{background:#f5f5f5;text-align:left}h2{border-bottom:2px solid #eee;padding-bo
 {% for c in plan.cases %}{% set r = results.get(c.id) %}<div class="case">
 {% if c.source_task and c.source_task != (loop.previtem.source_task if loop.previtem else None) %}<h2 style="margin-top:18px">#{{ c.source_task }}</h2>{% endif %}
 <h3>{{ c.id }}: {{ c.title }}{% if c.covers and c.covers|length > 1 %} <small>(also covers {% for t in c.covers if t != c.source_task %}#{{ t }} {% endfor %})</small>{% endif %}{% if c.generated %} <small style="background:#e8f0fe;padding:1px 6px;border-radius:4px">generated</small>{% endif %} · <span class="{{ (r.verdict if r else 'NOT').split()[0] }}">{{ r.verdict if r else 'not run' }}</span>
-{% if r and r.known_bug %} <small>(still present: bug {{ r.known_bug }})</small>{% endif %}</h3>
+{% if r and r.known_bug %} <small>(still present: bug {{ r.known_bug }})</small>{% endif %}
+{% if att.get(c.id) %} <small>Attempts: {{ att[c.id] }}{% if c.id in flaky %} · <b>FLAKY</b>: it failed before it passed{% endif %}</small>{% endif %}</h3>
 <ol>{% for s in c.steps %}<li>[{{ s.app }}] {{ s.text }}{% if s.inferred %} <i>(inferred: {{ s.inferred_reason }}; {{ s.inferred_source }})</i>{% endif %}
 {% if r and (loop.index|string) in done.get(c.id, []) %} ✓{% endif %}</li>{% endfor %}</ol>
 <table><tr><th style="width:50%">Expected</th><th>Actual</th></tr><tr><td>{{ c.expected or (r.expected if r else '') }}{% if c.expected_source %}<br><span class="muted">source: {{ c.expected_source }}</span>{% endif %}</td><td>{{ r.actual if r else '' }}</td></tr></table>
@@ -119,6 +121,7 @@ def build_report(state, pack=None, pdf: bool | None = None) -> Path:
         baseline=base, final=fin, snap_keys=list(dict.fromkeys([*base, *fin])),
         ledger=state.data.get("ledger", []), unrestored=[u for u in state.data.get("settings", {}).values() if not u["verified"]],
         learned=state.data.get("learned"), model=state.data.get("model"), notes=state.data.get("notes", []), tool_requests=state.data.get("tool_requests", []),
+        att={c.id: CQ.attempts_line(state, c.id) for c in plan.cases}, flaky={c.id for c in plan.cases if CQ.flaky(state, c.id)},
         evidence_items=evidence_items, partial=bool(not_run), not_run=not_run, selected=selected,
         done_count=len([c for c in selected if c in results]), run_status=state.data.get("status"),
         last_label=cps[-1]["label"] if cps else "")
@@ -130,6 +133,9 @@ def build_report(state, pack=None, pdf: bool | None = None) -> Path:
     (state.dir / "report.json").write_text(redact(json.dumps(
         {"task_id": plan.task_id, "env": plan.env, "counts": counts, "partial": bool(not_run), "not_run": not_run,
          "results": {k: v.model_dump(mode="json") for k, v in results.items()},
+         "attempts": {c.id: [{k: a.get(k) for k in ("n", "verdict", "kind", "started_at", "finished_at", "account_switched")}
+                             for a in CQ.attempts_for(state, c.id)] for c in plan.cases if len(CQ.attempts_for(state, c.id)) > 1},
+         "flaky": [c.id for c in plan.cases if CQ.flaky(state, c.id)],
          "bug_drafts": drafts, "ledger": state.data.get("ledger", []), "settings": state.data.get("settings", {}),
          "baseline": state.data.get("baseline"), "final": state.data.get("final"), "learned": state.data.get("learned"),
          "requirements": [r.model_dump(mode="json") for r in plan.requirements],

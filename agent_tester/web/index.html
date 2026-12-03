@@ -145,7 +145,7 @@ input[type=checkbox]{width:16px;height:16px;accent-color:var(--acc);cursor:point
 .sw .tg::after{content:"";position:absolute;top:3px;left:3px;width:16px;height:16px;border-radius:50%;background:#cbd5e1;transition:left var(--t)}
 .sw .tg[aria-checked=true]{background:var(--acc)}.sw .tg[aria-checked=true]::after{left:21px;background:#0b1020}
 .sw b{font-weight:600;font-size:14px}.sw .mute{display:block;font-size:12px}
-.pill.cfg{background:#1f2a3e;color:var(--mute)}.pill.unsaved{background:var(--warn-bg);color:var(--warn)}
+.pill.cfg{background:#1f2a3e;color:var(--mute)}.pill.unsaved{background:var(--warn-bg);color:var(--warn)}.pill.FLAKY{background:var(--warn-bg);color:var(--warn)}
 @media (max-width:900px){.three{grid-template-columns:1fr}.set-wrap{flex-direction:column}.snav{flex:0 0 auto;display:flex;flex-wrap:wrap;border-right:0;border-bottom:1px solid var(--line)}.two{grid-template-columns:1fr}}
 </style></head><body>
 <aside>
@@ -387,8 +387,18 @@ async function refresh(){if(!cur)return;let d;
  if(!(job&&job.running&&job.run_dir===cur)){try{const k=await api(`/api/runs/${cur}/console`);savedCon[cur]=k.text||''}catch(e){}}showConsole();
  try{const t=await api(`/api/runs/${cur}/trace?since=${traceNext}`);if(!traceNext){blocks=[];openBlock=null}
   if(t.lines.length){for(const ln of t.lines){try{addEvent(ln)}catch(e){console.error('event',e,ln)}}traceNext=t.next}drawBlocks()}catch(e){console.error('trace',e)}}
-function render(d){const res=d.results||{};d.shots=d.shots||[];d.reports=d.reports||[];d.action_log=d.action_log||[];
- setHTML('#cases',((d.plan||{}).cases||[]).map(c=>{const r=res[c.id]||{};return `<div class="case"><h2><span>${esc(c.id)}</span><span class="grow">${esc(c.title)}</span> ${r.verdict?vpill(r.verdict):'<span class="pill pending">pending</span>'} <button class="sm" onclick="rerun({cases:'${esc(c.id)}'})" title="Rerun only this case with the same plan">${ic('redo')}Rerun</button></h2>
+let lastQ={entries:[],attempts:{},flaky:[]};
+function qActs(cid,r){const q=lastQ,live=job&&job.running;const mine=(q.entries||[]).filter(e=>e.case_id==cid&&e.kind!='normal'&&e.status!='skipped'||e.case_id==cid&&e.status=='skipped'&&e.reason);let h='';
+ const att=(q.attempts||{})[cid]||[];if(att.length>1)h+=` <span class="mute" title="Every attempt is kept">${att.map(a=>`#${a.n} ${esc(a.verdict||a.status)}`).join(', ')}</span>`;
+ if((q.flaky||[]).includes(cid))h+=' <span class="pill FLAKY" title="An earlier attempt failed and a later one passed">FLAKY</span>';
+ mine.filter(e=>e.status=='queued'||e.status=='paused').forEach(e=>{h+=` <span class="pill pending" title="${esc(e.reason||'')}">${e.status=='paused'?'paused':'queued: redo '+esc(cid)+(e.inferred?' (from your note)':'')}</span>`;if(e.status=='queued')h+=` <button class="sm ghost" onclick="undoQ('${esc(e.request_id||e.id)}')">Undo</button>`});
+ if(live&&r.verdict&&!mine.some(e=>e.status=='queued'))h+=` <button class="sm" onclick="redoCase('${esc(cid)}','after_current')" title="Run this case again after the case that is running now">${ic('redo')}Redo</button> <button class="sm ghost" onclick="redoCase('${esc(cid)}','now')" title="Pause the running case at its next step and redo this one first; the running case continues afterwards">Redo now</button>`;
+ return h}
+async function qPost(b){try{await api(`/api/runs/${cur}/queue`,b);setTimeout(()=>openRun(cur),600)}catch(e){alert(e.message||e)}}
+function redoCase(cid,mode){qPost({case:cid,mode})}
+function undoQ(id){qPost({undo:id})}
+function render(d){lastQ=d.queue||lastQ;const res=d.results||{};d.shots=d.shots||[];d.reports=d.reports||[];d.action_log=d.action_log||[];
+ setHTML('#cases',((d.plan||{}).cases||[]).map(c=>{const r=res[c.id]||{};return `<div class="case"><h2><span>${esc(c.id)}</span><span class="grow">${esc(c.title)}</span> ${r.verdict?vpill(r.verdict):'<span class="pill pending">pending</span>'} <button class="sm" onclick="rerun({cases:'${esc(c.id)}'})" title="Rerun only this case with the same plan">${ic('redo')}Rerun</button>${qActs(c.id,r)}</h2>
  <ol>${(c.steps||[]).map(st=>typeof st=='string'?`<li>${esc(st)}</li>`:`<li>[${esc(st.app)}] ${esc(st.text)} ${st.inferred?'<span class="inf">inferred</span>':''} ${st.changes_data?'<span class="chg">changes data</span>':''}</li>`).join('')}</ol>
  <div><b>Expected:</b> ${esc(c.expected)}</div>${r.actual?`<div><b>Actual:</b> ${esc(r.actual)}</div>`:''}${r.note?`<div><b>Notes:</b> ${esc(r.note)}</div>`:''}
  ${r.values&&Object.keys(r.values).length?`<div><b>Values:</b> ${Object.entries(r.values).map(([k,v])=>`${esc(k)}=<code>${esc(typeof v=='object'?v.value??JSON.stringify(v):v)}</code>`).join(' ')}</div>`:''}</div>`}).join('')||'<div class="empty">No plan yet.</div>');

@@ -1,0 +1,115 @@
+{
+ "id": "redo_now_waits_for_step_boundary",
+ "source": {
+  "note": "Synthetic: reuses the scrubbed home page of 185929_tc3. A 'Redo now' for TC1 arrives while TC3 is mid-step (before call 3); TC3 must finish step 2 first, then stop at the boundary, paused (no verdict) with the redo queued."
+ },
+ "app": "portal",
+ "case_id": "TC3",
+ "title": "Portal delete all editable parcels",
+ "area": "portal_shipping_only",
+ "expected": "Declared Value and Protection are 0; remaining package shipping is unchanged; any already received parcels remain.",
+ "steps": [
+  {
+   "n": 1,
+   "text": "Log in to portal as customer",
+   "app": "portal"
+  },
+  {
+   "n": 2,
+   "text": "Open editable Shipping Only order tracking",
+   "app": "portal"
+  },
+  {
+   "n": 3,
+   "text": "Remove every still-editable tracking row and Save",
+   "app": "portal"
+  },
+  {
+   "n": 4,
+   "text": "Verify Declared Value, Protection, and package shipping",
+   "app": "portal"
+  }
+ ],
+ "pages": {
+  "home": "### Page\n- Page URL: https://portal.example.test/home\n- Page Title: Example Store | Home\n### Snapshot\n```yaml\n- generic [active] [ref=e1]:\n  - alert [ref=e49]: Welcome, Test User\n  - generic [ref=e56]:\n    - complementary [ref=e58]:\n      - navigation [ref=e62]:\n        - button \"Shipping Only Order\" [ref=e70] [cursor=pointer]\n        - button \"Buy & Ship Orders\" [ref=e75] [cursor=pointer]\n        - link \"Your Profile\" [ref=e84] [cursor=pointer]:\n          - /url: /profile\n    - generic [ref=e87]:\n      - banner [ref=e88]:\n        - generic \"Hi, Test User\" [ref=e90]\n      - main [ref=e91]:\n        - heading \"Welcome, Test User\" [level=1] [ref=e95]\n        - link \"ORDER_1\" [ref=e184] [cursor=pointer]:\n          - /url: /shipping-only?editedOrder=ORDER_1\n        - link \"ORDER_2\" [ref=e189] [cursor=pointer]:\n          - /url: /shipping-only?editedOrder=ORDER_2\n        - link \"ORDER_3\" [ref=e204] [cursor=pointer]:\n          - /url: /shipping-only?editedOrder=ORDER_3\n```\n"
+ },
+ "queue": {
+  "cases": [
+   "TC1",
+   "TC3"
+  ],
+  "done": [
+   "TC1"
+  ]
+ },
+ "events": [
+  {
+   "before_call": 3,
+   "redo": {
+    "case": "TC1",
+    "mode": "now"
+   }
+  }
+ ],
+ "calls": [
+  {
+   "tool": "mark_step",
+   "args": {
+    "n": 1,
+    "reason": ""
+   }
+  },
+  {
+   "tool": "browser_snapshot",
+   "args": {},
+   "page": "home"
+  },
+  {
+   "tool": "browser_click",
+   "args": {
+    "element": "link \"ORDER_1\"",
+    "target": "e184"
+   },
+   "page": "home"
+  },
+  {
+   "tool": "browser_snapshot",
+   "args": {},
+   "page": "home"
+  },
+  {
+   "tool": "mark_step",
+   "args": {
+    "n": 2,
+    "reason": ""
+   }
+  },
+  {
+   "tool": "browser_snapshot",
+   "args": {},
+   "page": "home"
+  },
+  {
+   "tool": "browser_snapshot",
+   "args": {},
+   "page": "home"
+  }
+ ],
+ "expect": {
+  "paused": true,
+  "verdict": null,
+  "finished": true,
+  "stuck": false,
+  "ran_tools": [
+   "mark_step",
+   "browser_snapshot",
+   "browser_click",
+   "browser_snapshot",
+   "mark_step"
+  ],
+  "queued_redo": [
+   "TC1"
+  ],
+  "min_held": 1
+ }
+}

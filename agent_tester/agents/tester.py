@@ -604,7 +604,9 @@ class TesterSession:
             from ..auto import is_auto
             hit = s._pending_redo_hit() if hasattr(s, "_pending_redo_hit") else None
             if hit and (s.case_id or "").upper() not in {c.upper() for c in (hit.get("cases") or [])}:
-                return s._end_paused_for_redo(hit)
+                paused = s._end_paused_for_redo(hit)
+                if paused is not None:
+                    return paused
             s.asked = getattr(s, "asked", 0) + 1
             if s.asked > 3:
                 return {"error": "question limit reached for this case; decide from the page or finish(stuck=True)"}
@@ -763,6 +765,11 @@ class TesterSession:
                 return {"error": f"params_json is not JSON: {e}"}
             if s.brief.get("read_only") and info.meta.get("changes_data"):
                 return {"error": "this turn is read-only; data-changing helpers are not allowed"}
+            swap = (s.state.data.get("attempt_override") or {}).get(s.app)
+            if swap and isinstance(params, dict) and params.get("account") and params["account"] != swap:
+                s.state.checkpoint(f"{s.case_id}: this attempt logs in to {s.app} as {swap} "
+                                   f"(not {params['account']}), as the user chose for this attempt only")
+                params["account"] = swap
             shots = s.ev.shots.resolve()
             shots.mkdir(parents=True, exist_ok=True)
             browser = McpBrowser(adk_caller(s.toolset, tool_context), evidence_dir=shots)
@@ -833,6 +840,12 @@ class TesterSession:
             self.state.checkpoint(f"{self.case_id} ({self.app}): guidance from the user delivered to the agent")
             return {"error": f"{note}\nYour {name} call was NOT run. Follow the guidance, then call it again "
                              "if it still fits."}
+        if name != "finish" and getattr(self, "_boundary", True):
+            paused = TesterSession._pause_if_asked(self)       # a "now" redo waits for the step boundary, never mid-step
+            if paused is not None:
+                return paused
+        if name in ACTING_TOOLS:
+            self._boundary = False
         settle = _settle_seconds(getattr(self, "app", ""), getattr(self, "pack", None))
         now = time.monotonic()
         last_act, last_snap = getattr(self, "_last_act", 0.0), getattr(self, "_last_snap", 0.0)
@@ -1122,6 +1135,8 @@ class TesterSession:
         args["filename"] = str(png.resolve())
 
     def after_tool(self, tool, args, tool_context, tool_response):
+        if tool.name == "mark_step":
+            self._boundary = True               # a step boundary: a requested redo may pause the case here
         if tool.name == "browser_snapshot":
             self.last_snapshot = _text_of(tool_response)
         if tool.name == "browser_take_screenshot":
@@ -1355,12 +1370,19 @@ class TesterSession:
             announce_pending_redo(self.state, hit)
         return hit
 
-    def _end_paused_for_redo(self, hit: dict) -> dict:
-        """Stop a stuck case so a requested redo is not blocked waiting on the user."""
-        from ..guidance_redo import pause_for_redo_note
-        cases = hit.get("cases") or []
-        note = pause_for_redo_note(cases)
-        self.result.stuck = True
+    def _safe_to_pause(self) -> bool:
+        """A pause never repeats or abandons a data change: not once an approved action ran in this attempt."""
+        from ..case_queue import attempt_changed_data
+        try:
+            return not attempt_changed_data(self.state, self.case_id)
+        except Exception:  # noqa: BLE001
+            return False
+
+    def _end_paused(self, cases: list[str]) -> dict:
+        """End this turn as PAUSED (not stuck, not a verdict): the coordinator puts the case back in the queue and
+        continues it from steps_done after the redo."""
+        note = f"paused for requested redo of {', '.join(cases)}"
+        self.result.paused = True
         self.result.notes = note
         self.finished = True
         data = getattr(self.state, "data", None)
@@ -1369,10 +1391,34 @@ class TesterSession:
         checkpoint = getattr(self.state, "checkpoint", None)
         if callable(checkpoint):
             checkpoint(f"{self.case_id}: {note}")
-        save = getattr(self.state, "save", None)
-        if callable(save):
-            save()
-        return {"error": f"{note}. The redo runs next. Call finish(notes, stuck=True) now."}
+        return {"error": f"{note}. The redo runs next and this case continues from step "
+                         f"{max(self.result.steps_done or [0]) + 1} afterwards. Stop now: do not call anything else."}
+
+    def _end_paused_for_redo(self, hit: dict) -> dict | None:
+        """A redo inferred from a note while this case waits on the user: pause it, if that is safe."""
+        if not self._safe_to_pause():
+            return None
+        return self._end_paused(hit.get("cases") or [])
+
+    def _pause_if_asked(self) -> dict | None:
+        """At a step boundary: the explicit "now" redo (a pause request on the running entry) pauses the running
+        case, but only while no approved data change ran in this attempt; otherwise the redo runs after this case."""
+        from .. import case_queue
+        try:
+            plan = getattr(self.state, "plan", None)
+            if plan is not None:
+                case_queue.absorb(self.state, plan)       # a Redo click or "redo TC3" note is applied at the boundary
+            req = case_queue.pause_request(self.state, self.case_id)
+            if not req:
+                return None
+            if not self._safe_to_pause():
+                case_queue.deny_pause(self.state, case_queue.running_entry(self.state, self.case_id),
+                                      "an approved change was already made in this attempt")
+                return None
+            return self._end_paused([req.get("case") or "the requested case"])
+        except Exception:  # noqa: BLE001  the queue must never break a tool call
+            log.debug("pause check failed", exc_info=True)
+            return None
 
     def _attempt(self) -> int:
         """Which attempt of this case is running (1 = first). The case queue records it in
@@ -1392,7 +1438,9 @@ class TesterSession:
             self.state.log_action(case_id=self.case_id, app=self.app, tool="guidance", args={},
                                   plan_step=self.current_step, outcome="user guidance delivered (during a wait)")
             self.state.checkpoint(f"{self.case_id} ({self.app}): guidance from the user delivered to the agent")
-        return note
+            return note
+        paused = TesterSession._pause_if_asked(self)        # a "now" redo wakes a long wait like guidance does
+        return paused["error"] if paused else None
 
     async def wait_for_user(self, prompt: str, secret: bool = False):
         """Ask the person (console or web card) without blocking the event loop, so MCP, heartbeats and the

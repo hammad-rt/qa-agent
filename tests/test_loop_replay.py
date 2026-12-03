@@ -103,9 +103,10 @@ class ScriptedModelUnit(unittest.TestCase):
         self.assertIn("repeating the same action", r.note)
 
     def test_final_status_uses_the_coordinator_mapping(self):
-        # Paused-for-redo and BLOCKED come from the coordinator helpers; a finished turn goes to the judge.
-        paused = StepResult(case_id="TC3", app="portal", stuck=True, notes="Paused for requested redo of TC3")
-        self.assertEqual(final_status(paused).verdict, "PARTIAL")
+        # BLOCKED comes from the coordinator helpers; a finished turn goes to the judge; a paused turn is no
+        # verdict at all (the case goes back into the queue).
+        paused = StepResult(case_id="TC3", app="portal", paused=True, notes="paused for requested redo of TC3")
+        self.assertIsNone(final_status(paused))
         blocked = StepResult(case_id="TC3", app="portal", notes="BLOCKED: no remove control")
         r = final_status(blocked)
         self.assertEqual((r.verdict, r.note), ("BLOCKED", "portal: no remove control"))

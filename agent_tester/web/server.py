@@ -303,6 +303,30 @@ def _jira_allow_post() -> bool:
     return env_flag("JIRA_ALLOW_POST")
 
 
+def _current_case(st: dict, plan: dict, results: dict) -> str | None:
+    """The case running now: the running queue entry (so a redo shows as running), else the first case without a
+    result for runs that predate the queue."""
+    for e in st.get("queue") or []:
+        if e.get("status") == "running":
+            return e.get("case_id")
+    mode = (st.get("mode") or {}).get("cases")
+    return next((c.get("id") for c in plan.get("cases") or [] if c.get("id") not in results
+                 and (not mode or c.get("id") in mode)), None)
+
+
+def queue_info(st: dict, d: Path) -> dict:
+    """The run page's queue: entries (with attempt numbers), every attempt's verdict, FLAKY cases, pending requests."""
+    from .. import case_queue
+
+    class _S:                     # view() reads state.data and state.dir only
+        data = st
+        dir = d
+    try:
+        return {"queue": case_queue.view(_S)}
+    except Exception:  # noqa: BLE001  the page must still load
+        return {"queue": {"entries": [], "log": [], "pending": [], "attempts": {}, "flaky": []}}
+
+
 def run_summary(d: Path, *, jira_allow_post: bool | None = None) -> dict:
     st = _read_json(d / "state.json", {}) or {}
     plan = st.get("plan") or {}
@@ -323,8 +347,7 @@ def run_summary(d: Path, *, jira_allow_post: bool | None = None) -> dict:
             "env": plan.get("env"),
             "status": "running" if live else st.get("status", "unknown"), "cases": len(plan.get("cases") or []),
             "done": len(results), "counts": counts,
-            "current": next((c.get("id") for c in plan.get("cases") or [] if c.get("id") not in results
-                             and (not (st.get("mode") or {}).get("cases") or c.get("id") in (st.get("mode") or {}).get("cases"))), None) if live else None, "started": cps[0]["at"] if cps else None,
+            "current": _current_case(st, plan, results) if live else None, "started": cps[0]["at"] if cps else None,
             "last": cps[-1]["label"] if cps else None, "mtime": d.stat().st_mtime,
             "label": (d / "label.txt").read_text().strip() if (d / "label.txt").exists() else "",
             "report": next((f.name for f in (d / "report.html", d / "report.pdf") if f.exists()), None)}
@@ -342,7 +365,7 @@ def run_detail(d: Path) -> dict:
             "compactions": st.get("compactions") or [], "case_ledgers": st.get("case_ledgers") or {},
             "action_log": (st.get("action_log") or [])[-400:], "shots": shots, "progress": progress,
             "reports": sorted(reports), "model": st.get("model"), "mode": st.get("mode"),
-            "prompt": cli_prompt(d)}
+            "prompt": cli_prompt(d), **queue_info(st, d)}
 
 
 def cli_prompt(d: Path) -> dict | None:
@@ -529,6 +552,19 @@ class Handler(BaseHTTPRequestHandler):
                     if not _cli_on(d) or not prompt_channel.submit_answer(d, str(b.get("id", "")), str(b.get("text", ""))):
                         return self._send(409, {"error": "that question is no longer waiting (answered elsewhere or withdrawn)"})
                     return self._send(200, {"ok": True})
+                if parts[3] == "queue":            # Redo / Undo / one-attempt account; the run process applies it
+                    from .. import case_queue
+                    if not _live(d):
+                        return self._send(409, {"error": "this run is not going; use Rerun on the case instead"})
+                    op = "undo" if b.get("undo") else "account" if b.get("target") else "redo"
+                    case = str(b.get("case", "")).strip()[:40]
+                    mode = str(b.get("mode") or "after_current")
+                    if op == "redo" and (not case or mode not in case_queue.MODES):
+                        return self._send(400, {"error": "name the case and a mode (after_current or now)"})
+                    row = case_queue.add_request(d, op, case=case, mode=mode, reason=str(b.get("reason") or "")[:300],
+                                                 target=str(b.get("undo") or b.get("target") or "")[:40],
+                                                 app=str(b.get("app") or "")[:40], account=str(b.get("account") or "")[:60])
+                    return self._send(200, {"ok": True, "id": row["rid"]})
                 if parts[3] == "guide":            # note for the agent; live → next model call; idle → next resume/rerun
                     r = save_guide(d, b.get("text", ""))
                     return self._send(r.pop("status", 200) if "error" in r else 200, r)

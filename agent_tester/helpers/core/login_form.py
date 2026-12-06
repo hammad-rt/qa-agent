@@ -236,7 +236,7 @@ async def _attempt(browser, ctx, account: str, path: str = ""):
         raise LoginRejected(f"login failed for {account} ({acc['username']}) using {used}; {seen}. "
                           "Do not retry by hand.")
     _save_learned(ctx, {"user": _fdesc(form["user"]), "password": _fdesc(form["password"]),
-                        "submit": _fdesc(sub) if sub else "Enter"})
+                        "submit": _fdesc(sub) if sub else "Enter"}, typed=(acc.get("username"), password))
     return {"values": {"logged_in": "yes",
                        "role_ok": "yes" if role_ok else f"no (missing {', '.join(markers)})"},
             "screenshots": [shot], "notes": f"Logged in as {account} using {used}"}
@@ -260,13 +260,52 @@ def _learned(ctx) -> dict:
         return {}
 
 
-def _save_learned(ctx, fields: dict) -> None:
-    """Record the login form that worked for this app (field names only, no secrets) in the knowledge files."""
+_FIELD_NAME = re.compile(r"^[\w .:\-\[\]#/()]{1,60}$")
+
+
+def _known_logins(ctx, extra=()) -> set[str]:
+    """Usernames and passwords this run knows (pack accounts, plan answers, the login just typed), lower-cased.
+    Used only to compare against learned_logins.json values; never printed or logged."""
+    out = {str(x).strip().lower() for x in extra if x and len(str(x).strip()) >= 3}
+    try:
+        apps = (getattr(getattr(ctx, "pack", None), "config", None) or {}).get("apps") or {}
+        for a in apps.values():
+            for acc in ((a or {}).get("accounts") or {}).values():
+                for v in ((acc or {}).get("username"), os.environ.get((acc or {}).get("password_env") or "")):
+                    if v and len(str(v).strip()) >= 3:
+                        out.add(str(v).strip().lower())
+        plan = (getattr(getattr(ctx, "state", None), "data", None) or {}).get("plan") or {}
+        for r in plan.get("requirements") or []:
+            if str(r.get("key", "")).startswith("account.") and r.get("value") and len(str(r["value"]).strip()) >= 3:
+                out.add(str(r["value"]).strip().lower())
+    except Exception:  # noqa: BLE001  the shape check still applies
+        pass
+    return out
+
+
+def _field_names_only(fields, known: set[str] | frozenset = frozenset()) -> bool:
+    """learned_logins.json holds field names/ids/labels only. A value that looks like an e-mail, a credential, a
+    host or a record number (or is not a short identifier at all), or that IS a username or password this run
+    knows, is refused, so a real login can never land here."""
+    from agent_tester.lessons import refuse_reason
+    return isinstance(fields, dict) and all(
+        isinstance(v, str) and _FIELD_NAME.match(v) and not refuse_reason(v)
+        and not any(k == v.strip().lower() or (len(k) >= 6 and k in v.lower()) for k in known)
+        for v in fields.values())
+
+
+def _save_learned(ctx, fields: dict, typed=()) -> None:
+    """Record the login form that worked for this app (field names only, no secrets) in the knowledge files.
+    `typed` is the username and password just used: a field value equal to either is never written."""
     p = _learned_path(ctx)
     if not p or not fields.get("user") or os.environ.get("LOGIN_LEARN") == "0":
         return
-    data = _learned(ctx)
-    if data.get(ctx.app) != fields:
+    known = _known_logins(ctx, typed)
+    if not _field_names_only(fields, known):
+        return                                          # never write anything that could be a login detail
+    old = _learned(ctx)
+    data = {k: v for k, v in old.items() if _field_names_only(v, known)}    # also drops old bad entries
+    if data.get(ctx.app) != fields or data != old:
         data[ctx.app] = fields
         try:
             p.write_text(json.dumps(data, indent=2))

@@ -282,11 +282,11 @@ class RunLoop(unittest.TestCase):
                 state.data["asked"] = True
                 CQ.add_request(state.dir, "redo", case="TC1", mode="after_current", app="crm", account="admin")
             return StepResult(case_id=cid, app=app, steps_done=[1, 2])
-        with mock.patch("agent_tester.coordinator._learn_route") as route, \
+        with mock.patch("agent_tester.coordinator._learn_pass") as route, \
                 mock.patch("agent_tester.coordinator._learn_outcome") as outcome:
             res = self.run_it(_plan(), tester, _judge())
         self.assertEqual(seen, [("TC1", None), ("TC2", None), ("TC1", "admin"), ("TC3", None)])
-        self.assertEqual(route.call_count, 3)                                  # the switched attempt wrote no route
+        self.assertEqual(route.call_count, 3)                                  # the switched attempt saved no route
         self.assertEqual(outcome.call_count, 3)
         self.assertIn("ran as admin on crm", res["TC1"].note)
         self.assertNotIn("admin", json.dumps([e for e in self.state.data["queue"] if e["case_id"] == "TC3"]))

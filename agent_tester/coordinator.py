@@ -319,6 +319,9 @@ def _run_plan(plan: TestPlan, state: RunState, testers: dict[str, Tester], judge
                                    manual_login_apps, memory=memory, entry=entry)
                 if not isinstance(result, CQ.CasePaused):
                     after_case(case, state, data_prep or [], result)
+        except BaseException:                             # crash, Ctrl-C or RunPaused: the entry goes back in the queue
+            CQ.requeue_running(state)
+            raise
         finally:
             TRACE_CASE.reset(tok)
         if isinstance(result, CQ.CasePaused):

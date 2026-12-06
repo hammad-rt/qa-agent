@@ -319,11 +319,73 @@ class RunLoop(unittest.TestCase):
         with self.assertRaises(KeyboardInterrupt):
             run_plan(plan, self.state, {"crm": tester}, _judge())
         state2 = RunState(self.state.dir)
-        self.assertEqual([e["status"] for e in state2.data["queue"]], ["done", "running"])
+        self.assertEqual([e["status"] for e in state2.data["queue"]], ["done", "queued"])   # put back at once
+        self.assertTrue(state2.data["queue"][1].get("interrupted"))
         res = run_plan(plan, state2, {"crm": tester}, _judge())
         self.assertEqual(res["TC2"].verdict, "PASS")
         self.assertEqual([e["attempt"] for e in state2.data["queue"]], [1, 1])
         self.assertEqual(len(state2.data["attempts"]["TC2"]), 1)
+
+    def test_switched_account_attempt_saves_no_failure_lesson_and_no_recipe(self):
+        def tester(app, brief, state):
+            cid = brief["case_id"]
+            if cid == "TC2" and not state.data.get("asked"):
+                state.data["asked"] = True
+                CQ.add_request(state.dir, "redo", case="TC1", mode="after_current", app="crm", account="admin")
+            if brief.get("account_override"):
+                return StepResult(case_id=cid, app=app, steps_done=[1], stuck=True, notes="stuck on the admin screen")
+            return StepResult(case_id=cid, app=app, steps_done=[1, 2])
+        plan = _plan()
+        self.state.set_plan(plan)
+        with mock.patch("agent_tester.coordinator._learn_failure") as fail, \
+                mock.patch("agent_tester.coordinator._propose_success_recipe") as recipe, \
+                mock.patch("agent_tester.coordinator.ensure_discovery",
+                           return_value={"source": "no_memory", "recipes": [], "notes": ""}):
+            run_plan(plan, self.state, {"crm": tester}, _judge(),
+                     memory=SimpleNamespace(preload=lambda areas: [], recall=lambda *a, **k: [],
+                                            propose=lambda *a, **k: 1))
+        self.assertEqual(fail.call_count, 0)                    # the stuck switched attempt wrote nothing
+        self.assertEqual(recipe.call_count, 3)                  # TC1, TC2, TC3 on their own accounts only
+
+    def test_switched_account_note_behaviour_is_not_saved(self):
+        sess = _session(self.state, "TC1")
+        sess.brief = {"case_id": "TC1", "account_override": "admin", "area": "shipping"}
+        sess.toolset, sess.memory, sess.ledger = None, None, None
+        with mock.patch("agent_tester.learned.record_behaviour") as rec:
+            tools = {t.__name__: t for t in TesterSession.tools(sess)}
+            out = tools["note_behaviour"]("The save shows no message and the value is reverted")
+        rec.assert_not_called()
+        self.assertFalse(out["saved"])
+
+    def test_crash_puts_the_running_entry_back_in_the_queue(self):
+        from agent_tester.coordinator import RunPaused
+        plan = _plan(2)
+        self.state.set_plan(plan)
+
+        def tester(app, brief, state):
+            if brief["case_id"] == "TC2":
+                raise RunPaused("model server stayed down")
+            return StepResult(case_id=brief["case_id"], app=app, steps_done=[1, 2])
+        with self.assertRaises(RunPaused):
+            run_plan(plan, self.state, {"crm": tester}, _judge())
+        disk = RunState(self.state.dir).data
+        self.assertEqual([e["status"] for e in disk["queue"]], ["done", "queued"])
+        self.assertEqual(disk["attempts"]["TC2"][-1]["status"], "queued")
+        self.assertIsNone(CQ.running_entry(RunState(self.state.dir)))
+
+    def test_run_with_a_queued_entry_left_ends_paused_not_finished(self):
+        plan = _plan(2)
+        self.state.set_plan(plan)
+        real = CQ.next_entry
+        calls = {"n": 0}
+
+        def one_then_stop(state):
+            calls["n"] += 1
+            return real(state) if calls["n"] == 1 else None
+        with mock.patch("agent_tester.case_queue.next_entry", side_effect=one_then_stop):
+            run_plan(plan, self.state, {"crm": lambda app, brief, state: StepResult(
+                case_id=brief["case_id"], app=app, steps_done=[1, 2])}, _judge())
+        self.assertEqual(RunState(self.state.dir).data["status"], "paused")
 
     def test_run_is_not_finished_while_an_entry_is_queued(self):
         plan = _plan(1)

@@ -87,10 +87,7 @@ def ensure(state, plan) -> list[dict]:
             else:
                 q.append(_entry(state, cid, n + 1, "redo" if n else "normal"))
     else:
-        for e in q:                                            # a crash left it running: start the case again
-            if e["status"] == "running":
-                e["status"] = "paused" if e.get("paused") else "queued"
-                e["interrupted"] = True
+        requeue_running(state, save=False)                     # a crash left it running: start the case again
         have = {e["case_id"] for e in q}
         for cid in order:
             if cid not in have:
@@ -102,6 +99,23 @@ def ensure(state, plan) -> list[dict]:
                 q.append(_entry(state, cid, len(mine) + 1, "redo", requested_by="plan", reason="rerun"))
     state.save()
     return q
+
+
+def requeue_running(state, save: bool = True) -> int:
+    """A crash (or Ctrl-C) while a case ran: put its entry back in the queue (paused if it had a pause point),
+    so the run never shows a case as running when nothing runs it. Returns how many entries were put back."""
+    n = 0
+    for e in entries(state):
+        if e["status"] == "running":
+            e["status"] = "paused" if e.get("paused") else "queued"
+            e["interrupted"] = True
+            for a in (_data(state).get("attempts") or {}).get(e["case_id"], []):
+                if a.get("queue_id") == e["id"] and a.get("status") == "running":
+                    a["status"] = e["status"]
+            n += 1
+    if n and save:
+        state.save()
+    return n
 
 
 def running_entry(state, case_id: str | None = None) -> dict | None:

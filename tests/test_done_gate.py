@@ -160,6 +160,18 @@ class LlmCallCap(unittest.TestCase):
         self.assertGreater(llm_call_cap(None), 0)
         self.assertGreater(llm_call_cap(0), 0)
 
+    def test_env_var_overrides_the_callers_cap(self):
+        from unittest import mock
+        with mock.patch.dict("os.environ", {"ADK_MAX_LLM_CALLS": "33"}):
+            self.assertEqual(llm_call_cap(70), 33)
+            self.assertEqual(llm_call_cap(None), 33)
+        for bad in ("0", "-5", "lots", ""):
+            with mock.patch.dict("os.environ", {"ADK_MAX_LLM_CALLS": bad}):
+                self.assertEqual(llm_call_cap(70), 70)          # a non-positive or broken value is ignored
+        with mock.patch.dict("os.environ", {}, clear=True):
+            self.assertEqual(llm_call_cap(70), 70)
+            self.assertEqual(llm_call_cap(None), 500)
+
     def test_limit_error_is_found_through_wrapping(self):
         from google.adk.agents.invocation_context import LlmCallsLimitExceededError
         inner = LlmCallsLimitExceededError("Max number of llm calls limit of `5` exceeded")

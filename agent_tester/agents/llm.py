@@ -30,10 +30,11 @@ def model(settings: Settings, json_mode: bool = False, max_tokens: int | None = 
 
 
 def llm_call_cap(requested: int | None = None) -> int:
-    """Model calls one run_agent invocation may make (ADK RunConfig.max_llm_calls). The caller's cap wins, then
-    ADK_MAX_LLM_CALLS, then 500; always a positive number so the limit is enforced."""
+    """Model calls one run_agent invocation may make (ADK RunConfig.max_llm_calls). ADK_MAX_LLM_CALLS (a positive
+    number) overrides everything, since an explicit RunConfig value would otherwise hide it; then the caller's cap,
+    then 500. Always a positive number so the limit is enforced."""
     import os
-    for v in (requested, os.environ.get("ADK_MAX_LLM_CALLS")):
+    for v in (os.environ.get("ADK_MAX_LLM_CALLS"), requested):
         try:
             if v is not None and int(v) > 0:
                 return int(v)

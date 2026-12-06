@@ -146,7 +146,8 @@ def drain(session) -> tuple[list[dict], bool]:
             mark(state, nid, status="held", waiting_on="a redo of another case")
             continue
         if not _guide_fits(r, case, state):
-            mark(state, nid, status="held", waiting_on="the case it names")
+            if cur.get("status") not in ("delivered", "applied"):   # a note already delivered to its case keeps that status
+                mark(state, nid, status="held", waiting_on="the case it names")
             continue
         new.append(r)
         delivered.add(i)

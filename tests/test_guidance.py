@@ -125,6 +125,17 @@ class GuidanceAck(unittest.TestCase):
             self.assertIsNone(s._new_guidance())
             self.assertEqual(G.view(d)["notes"][0]["status"], "held")
 
+    def test_a_note_delivered_to_its_case_stays_delivered_in_later_cases(self):
+        from agent_tester import guidance as G
+        with tempfile.TemporaryDirectory() as d:
+            s1 = self._s(d, "TC1")
+            self._write(d, {"id": "gc", "text": "TC1: use the second tab"})
+            self.assertIn("second tab", s1._new_guidance())
+            s2 = self._s(d, "TC2")                          # the next case's session reads the same file
+            self.assertIsNone(s2._new_guidance())
+            n = G.read_state(d)["notes"]["gc"]
+            self.assertEqual((n["status"], n["case_id"]), ("delivered", "TC1"))
+
     def test_notes_are_kept_for_the_whole_case_without_the_earlier_case_wording(self):
         from agent_tester import guidance as G
         with tempfile.TemporaryDirectory() as d:

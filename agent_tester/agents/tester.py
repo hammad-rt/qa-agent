@@ -24,7 +24,7 @@ from ..tools import values as V
 from ..tools.policy import Policy, PolicyViolation
 from ..tools.screenshots import Evidence
 from . import prompts
-from .llm import model, run_agent
+from .llm import llm_limit_in, model, run_agent
 
 READ_ONLY_BROWSER = {"browser_snapshot", "browser_take_screenshot", "browser_wait_for", "browser_tab_list",
                      "browser_console_messages", "browser_network_requests", "browser_navigate_back", "browser_hover"}
@@ -98,6 +98,7 @@ def _hard_stop_in(e: BaseException) -> bool:
 LOOP_WARN, LOOP_STOP = 3, 5          # same call repeated this often without progress: warn, then stop
 WAIT_SLICE = 2.0                      # seconds: a long browser_wait_for runs in slices this long so guidance can end it
 IDLE_READS = 8                       # page reads in a row with nothing done in between: stalled, not working
+BODY_STALE_ACTS = int(os.environ.get("BODY_STALE_ACTS", "6"))   # acting calls while the page body stays the same
 EXPLORE_ACTIONS = 15                 # extra actions for one exploration of a screen when a step is stuck
 EXPLORE_TEXT = (
     "STOP guessing: {why}. Explore before you act again ({n} more actions for this):\n"
@@ -465,6 +466,8 @@ class TesterSession:
         self.result = StepResult(case_id=self.case_id, app=app)
         self.finished = False
         self.env_block = ""             # set when a helper found the environment down: the turn ends BLOCKED
+        self._finish_refused = False
+        self._body_sig, self._body_same_snaps, self._body_acts = "", 0, 0   # unchanged-page tracking
         self.keep_emails = keep_emails
         self.last_snapshot = ""
         self.current_step: int | None = None
@@ -598,11 +601,16 @@ class TesterSession:
             return {"pasted": str(text), "field_now_shows": res["value"], "how": res.get("how"),
                     "next": "record_value what field_now_shows says, then continue"}
 
-        async def finish(notes: str, tool_context, stuck: bool = False) -> dict:
+        async def finish(notes: str, tool_context, stuck: bool = False, missing_control: str = "") -> dict:
             """Call when your steps are done, or when you are stuck and cannot continue.
-            A final proof screenshot is taken automatically."""
+            If the app lacks a control or data a step needs, pass missing_control="<what is missing and where you
+            looked>" (the case is then reported BLOCKED). A final proof screenshot is taken automatically."""
+            early = s.unfinished_steps_notice(notes, stuck, missing_control)
+            if early:
+                return early
             await s.auto_shot("final", tool_context)
             s.result.notes, s.result.stuck, s.finished = redact(notes), stuck, True
+            s.result.missing_control = redact(missing_control or "").strip()
             return {"ok": True}
 
         async def ask_user(question: str, why: str = "") -> dict:
@@ -893,6 +901,7 @@ class TesterSession:
             self.since_progress, self._sigs = 0, {}          # a value read back is progress too
         if name == "mark_step" and args.get("n") not in self.result.steps_done:
             self.since_progress, self._sigs, self.saves, self.misses = 0, {}, 0, 0          # real progress: fresh per-step allowance
+            self._body_acts, self._body_same_snaps = 0, 0
             self._explored, self._recent, self._reads = False, [], 0
         limit = self._budget_check(name, args)
         if limit:
@@ -980,6 +989,51 @@ class TesterSession:
                                                       args=logged, plan_step=self.current_step).seq
         return None
 
+    def unfinished_steps_notice(self, notes: str, stuck: bool, missing_control: str = "") -> dict | None:
+        """finish() with steps of this turn still unmarked (and no BLOCKED / stuck reason) is refused once, naming
+        them. The second finish is accepted, so the model can never be trapped by the gate."""
+        if (stuck or (missing_control or "").strip() or (notes or "").strip().upper().startswith("BLOCKED:")
+                or self.result.limit_hit or self._finish_refused or self.brief.get("discovery")
+                or self.brief.get("data_prep")):
+            return None
+        want = {int(x["n"]) for x in (self.brief.get("steps") or []) if isinstance(x, dict) and str(x.get("n", "")).isdigit()}
+        missing = sorted(want - set(self.result.steps_done or []))
+        if not missing:
+            return None
+        self._finish_refused = True
+        self.state.log_action(case_id=self.case_id, app=self.app, tool="finish_refused", args={"missing": missing},
+                              plan_step=self.current_step, outcome="held")
+        return {"error": f"Steps {', '.join(map(str, missing))} are not marked done. Do them and call mark_step(n), or if "
+                         "the app cannot do one, call finish(notes='BLOCKED: <what is missing>', missing_control=...). "
+                         "If you really are finished, call finish again with the same notes."}
+
+    def _page_sig(self) -> str:
+        import hashlib
+        m = re.search(r"Page URL:\s*(\S+)", self.last_snapshot or "")
+        return hashlib.sha1(f"{m.group(1) if m else ''}\n{_page_body(self.last_snapshot)}".encode()).hexdigest()
+
+    def note_snapshot(self) -> None:
+        """A new snapshot arrived: a changed page (URL or body) resets the unchanged-page counters."""
+        sig = self._page_sig()
+        if sig == self._body_sig:
+            self._body_same_snaps += 1
+        else:
+            self._body_sig, self._body_same_snaps, self._body_acts = sig, 0, 0
+
+    def stop_evidence(self) -> None:
+        """Keep what the page showed when code stopped the turn, so the case result has evidence even if the model
+        never called finish(). No browser call: it writes the last snapshot the session already holds."""
+        if not self.last_snapshot or not (self.result.limit_hit or self.result.stuck):
+            return
+        try:
+            _png, txt = self.ev.paths(self.case_id, "stopped", TesterSession._attempt(self))
+            if txt.name in self.result.snapshots:
+                return
+            self.ev.save_snapshot(txt, self.last_snapshot, keep_emails=self.keep_emails)
+            self.result.snapshots.append(txt.name)
+        except Exception as e:  # noqa: BLE001
+            log.warning("stop evidence failed: %s", e)
+
     def _budget_check(self, name: str, args: dict):
         """Progress-based budget. Reads (snapshots, screenshots, recording) are free; actions are capped per plan
         step (reset by each new mark_step) and in total; the same call repeated without progress is a loop."""
@@ -996,6 +1050,7 @@ class TesterSession:
                     f"(last: {name}). Step reached: {self.current_step}.")
                 self.state.log_action(case_id=self.case_id, app=self.app, tool="hard_stop", args={"call": name},
                                       plan_step=self.current_step, outcome="stop")
+                self.stop_evidence()
                 raise TesterHardStop(self.result.notes)
             if name not in _AFTER_STOP_OK:
                 return {"error": "You were already told to stop. No browser tool will run now. Call "
@@ -1022,6 +1077,18 @@ class TesterSession:
         if name not in FREE_TOOLS:
             self.actions += 1
             self.since_progress += 1
+            self._body_acts += 1
+            if self._body_same_snaps >= 2 and self._body_acts >= BODY_STALE_ACTS:
+                # every snapshot since the last page change looks the same while actions keep going: not working
+                if not getattr(self, "_explored", False):
+                    return self._start_exploring(name, f"{self._body_acts} actions went by and the page did not change")
+                self.result.limit_hit = True
+                self.result.loop = True
+                self.state.log_action(case_id=self.case_id, app=self.app, tool="loop_detected",
+                                      args={"call": name, "page_unchanged_acts": self._body_acts},
+                                      plan_step=self.current_step, outcome="stop")
+                return {"error": "The page has not changed after several actions. Stop now: call "
+                                 "finish(notes, stuck=True) saying which step you reached and what is on screen."}
             sig = _call_sig(name, args)
             self._sigs[sig] = self._sigs.get(sig, 0) + 1
             intent = _intent_sig(name, args, self.last_snapshot)   # same target reached by reworded calls/refs
@@ -1085,6 +1152,7 @@ class TesterSession:
         self._explored = True
         tried = [t for t in dict.fromkeys(getattr(self, "_recent", [])) if t][-8:]
         self._sigs, self._recent, self.since_progress = {}, [], 0
+        self._body_acts, self._body_same_snaps = 0, 0
         self.state.log_action(case_id=self.case_id, app=self.app, tool="explore", args={"why": why, "tried": tried},
                               plan_step=self.current_step, outcome="explore")
         self.state.checkpoint(f"{self.case_id}: stuck ({why}); exploring the screen instead of guessing")
@@ -1142,6 +1210,7 @@ class TesterSession:
     def after_tool(self, tool, args, tool_context, tool_response):
         if tool.name == "browser_snapshot":
             self.last_snapshot = _text_of(tool_response)
+            self.note_snapshot()
         if tool.name == "browser_take_screenshot":
             raw = args.get("filename") or ""
             png = Path(raw) if Path(raw).is_absolute() else self.ev.shots / Path(raw).name
@@ -1795,11 +1864,20 @@ def make_tester(settings: Settings, pack, env: str, policy: Policy, run_dir: Pat
                     quiet_libraries()                 # LiteLLM/ADK add console handlers on first use
                 try:
                     await run_agent(agent, prompt, settings, trace_path=run_dir / "trace.jsonl",
-                                    follow_up=lambda final: nudge_text(final) if not (sess.finished or sess.result.limit_hit) else None)
+                                    follow_up=lambda final: nudge_text(final) if not (sess.finished or sess.result.limit_hit) else None,
+                                    max_llm_calls=4 * max_calls + 40)
                 except TesterHardStop:
                     pass
                 except Exception as e:  # noqa: BLE001
                     if _hard_stop_in(e):
+                        return
+                    if llm_limit_in(e):               # ADK's model-call ceiling: a stop, not a crash
+                        sess.result.limit_hit = True
+                        sess.result.notes = sess.result.notes or (
+                            f"stopped by code: the model-call limit ({4 * max_calls + 40}) was reached. "
+                            f"Step reached: {sess.current_step}.")
+                        sess.state.log_action(case_id=sess.case_id, app=sess.app, tool="llm_calls_limit", args={},
+                                              plan_step=sess.current_step, outcome="stop")
                         return
                     if not _is_context_error(e):
                         raise
@@ -1827,6 +1905,7 @@ def make_tester(settings: Settings, pack, env: str, policy: Policy, run_dir: Pat
         if not sess.finished and not sess.result.limit_hit:
             sess.result.stuck = True
             sess.result.notes = sess.result.notes or "tester stopped without calling finish()"
+        sess.stop_evidence()
         return sess.result
 
     return tester

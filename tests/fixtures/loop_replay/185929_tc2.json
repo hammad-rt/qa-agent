@@ -1,0 +1,107 @@
+{
+ "id": "185929_tc2",
+ "source": {
+  "run_id": "185929",
+  "case_id": "TC2",
+  "attempt": 1,
+  "note": "Scrubbed: a step that names two apps. The portal turn tried the CRM page and code denied it, so the CRM check was never performed. Placeholders only."
+ },
+ "app": "portal",
+ "apps": [
+  "crm"
+ ],
+ "app_urls": {
+  "crm": "https://crm.example.test"
+ },
+ "case_id": "TC2",
+ "title": "Declared Value and Protection on portal and CRM",
+ "area": "portal_shipping_only",
+ "expected": "Portal and CRM show the same Declared Value and Protection.",
+ "steps": [
+  {
+   "n": 1,
+   "text": "Log in to portal as customer",
+   "app": "portal"
+  },
+  {
+   "n": 2,
+   "text": "Open the Shipping Only order",
+   "app": "portal"
+  },
+  {
+   "n": 3,
+   "text": "Check Declared Value and Shipment Protection on portal and CRM Detail",
+   "app": "portal"
+  }
+ ],
+ "pages": {
+  "home": "### Page\n- Page URL: https://portal.example.test/home\n- Page Title: Example Store | Home\n### Snapshot\n```yaml\n- generic [active] [ref=e1]:\n  - alert [ref=e49]: Welcome, Test User\n  - generic [ref=e56]:\n    - complementary [ref=e58]:\n      - navigation [ref=e62]:\n        - button \"Shipping Only Order\" [ref=e70] [cursor=pointer]\n        - button \"Buy & Ship Orders\" [ref=e75] [cursor=pointer]\n        - link \"Your Profile\" [ref=e84] [cursor=pointer]:\n          - /url: /profile\n    - generic [ref=e87]:\n      - banner [ref=e88]:\n        - generic \"Hi, Test User\" [ref=e90]\n      - main [ref=e91]:\n        - heading \"Welcome, Test User\" [level=1] [ref=e95]\n        - link \"ORDER_1\" [ref=e184] [cursor=pointer]:\n          - /url: /shipping-only?editedOrder=ORDER_1\n        - link \"ORDER_2\" [ref=e189] [cursor=pointer]:\n          - /url: /shipping-only?editedOrder=ORDER_2\n        - link \"ORDER_3\" [ref=e204] [cursor=pointer]:\n          - /url: /shipping-only?editedOrder=ORDER_3\n```\n"
+ },
+ "calls": [
+  {
+   "tool": "mark_step",
+   "args": {
+    "n": 1,
+    "reason": ""
+   }
+  },
+  {
+   "tool": "browser_snapshot",
+   "args": {},
+   "page": "home"
+  },
+  {
+   "tool": "browser_click",
+   "args": {
+    "element": "link \"ORDER_1\"",
+    "target": "e184"
+   },
+   "page": "home"
+  },
+  {
+   "tool": "browser_snapshot",
+   "args": {},
+   "page": "home"
+  },
+  {
+   "tool": "mark_step",
+   "args": {
+    "n": 2,
+    "reason": ""
+   }
+  },
+  {
+   "tool": "browser_navigate",
+   "args": {
+    "url": "https://crm.example.test/index.php?module=Invoices&action=DetailView&record=RECORD_ID"
+   }
+  },
+  {
+   "tool": "finish",
+   "args": {
+    "notes": "Portal values read. The CRM page was not opened because this turn only does portal steps.",
+    "stuck": false
+   }
+  },
+  {
+   "tool": "finish",
+   "args": {
+    "notes": "Portal values read. The CRM page was not opened because this turn only does portal steps.",
+    "stuck": false
+   }
+  }
+ ],
+ "expect": {
+  "verdict": null,
+  "finished": true,
+  "unperformed_steps": [
+   3
+  ],
+  "gate_pass_becomes": "NOT VERIFIED",
+  "min_held": 2,
+  "logged_tools": [
+   "mark_step",
+   "finish_refused"
+  ]
+ }
+}

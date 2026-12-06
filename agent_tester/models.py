@@ -120,6 +120,7 @@ class StepResult(BaseModel):
     limit_hit: bool = False
     loop: bool = False                # stopped because the same call repeated without progress
     needs_login: str | None = None    # tester hit a CAPTCHA/robot check at login: a person has to log in once
+    missing_control: str = ""         # finish(missing_control=...): the app lacks a control/data the step needs -> BLOCKED
 
 
 class CaseResult(BaseModel):

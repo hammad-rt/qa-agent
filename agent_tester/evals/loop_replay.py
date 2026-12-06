@@ -75,14 +75,23 @@ def brief_from_fixture(fix: dict) -> dict:
     }
 
 
-def final_status(sr: StepResult, expected: str = "") -> CaseResult | None:
+def gate_verdict(out: "ReplayOutcome", claimed: str = "PASS") -> str:
+    """What the judge's done-gate (judge.enforce_rules) leaves of a claimed verdict, given this replay's steps."""
+    from ..agents.judge import enforce_rules
+    sr = out.session.result
+    r = CaseResult(case_id=sr.case_id, verdict=claimed, actual="x", evidence=["proof.png"])
+    brief = {"case_id": sr.case_id, "required_steps": out.required_steps}
+    return enforce_rules(r, brief, [], [sr]).verdict
+
+
+def final_status(sr: StepResult, expected: str = "", case=None) -> CaseResult | None:
     """The case result coordinator._run_case would give this single tester turn, using the
     coordinator's own mapping. None means the turn ended normally and the judge would decide."""
     results = [sr]
     blocked = blocked_turn_result(sr.case_id, expected, sr.app, sr, results)
     if blocked is not None:
         return blocked
-    stopped = stopped_turn_result(sr.case_id, expected, sr.app, sr, results)
+    stopped = stopped_turn_result(sr.case_id, expected, sr.app, sr, results, case)
     return stopped[0] if stopped is not None else None
 
 
@@ -93,10 +102,12 @@ class ReplayOutcome:
     model: ScriptedModel
     stopped_by_code: bool = False
     tool_results: list[dict] = field(default_factory=list)
+    required_steps: list[int] = field(default_factory=list)
 
 
 def make_session(brief: dict, run_dir: Path, *, app: str = "portal", pack=None, env: str = "staging",
-                 apps: list[str] | None = None, max_calls: int = 80, max_minutes: int = 15) -> TesterSession:
+                 apps: list[str] | None = None, max_calls: int = 80, max_minutes: int = 15,
+                 app_urls: dict | None = None) -> TesterSession:
     pack = pack or load_pack(_DEFAULT_PACK)
     policy = from_pack(pack, env, auto=True)
     if PLACEHOLDER_HOST not in policy.allow_hosts:
@@ -105,6 +116,13 @@ def make_session(brief: dict, run_dir: Path, *, app: str = "portal", pack=None, 
     sess = TesterSession(app, brief, state, policy, Evidence(run_dir), max_calls, max_minutes,
                          pack=pack, env=env)
     sess.app_urls = {a: PLACEHOLDER_ORIGIN for a in {app, *(apps or [])}}
+    for a, url in (app_urls or {}).items():          # distinct placeholder origins let the cross-app denial fire
+        host = url.split("//", 1)[-1].split("/", 1)[0]
+        if not host.endswith("example.test"):
+            raise ValueError(f"replay app_urls must be placeholder hosts, got {host}")
+        sess.app_urls[a] = url
+        if host not in policy.allow_hosts:
+            policy.allow_hosts.append(host)
     return sess
 
 
@@ -124,7 +142,7 @@ def replay(fix: dict, run_dir: Path, *, pack=None) -> ReplayOutcome:
     with _no_settle():
         brief = brief_from_fixture(fix)
         sess = make_session(brief, run_dir, app=app, pack=pack, env=fix.get("env") or "staging",
-                            apps=fix.get("apps"))
+                            apps=fix.get("apps"), app_urls=fix.get("app_urls"))
         model = ScriptedModel(fix.get("calls") or [])
         outcome = ReplayOutcome(session=sess, result=None, model=model)
         stopped = False
@@ -143,21 +161,45 @@ def replay(fix: dict, run_dir: Path, *, pack=None) -> ReplayOutcome:
             if held is not None:
                 outcome.tool_results.append({"tool": name, "held": True, "result": held})
                 continue
+            if name == "mark_step":        # a tester function, not a browser tool: same bookkeeping as the real one
+                n = int(args.get("n"))
+                sess.current_step = n
+                if n not in sess.result.steps_done:
+                    sess.result.steps_done.append(n)
+                sess.state.log_action(case_id=sess.case_id, app=sess.app, tool="mark_step", args={"n": n},
+                                      plan_step=n)
+                outcome.tool_results.append({"tool": name, "held": False, "result": {"ok": True}})
+                continue
+            if name == "finish":           # the finish tool's gate and bookkeeping (no screenshot offline)
+                held_msg = sess.unfinished_steps_notice(args.get("notes", ""), bool(args.get("stuck")),
+                                                        args.get("missing_control", ""))
+                if held_msg is not None:
+                    outcome.tool_results.append({"tool": name, "held": True, "result": held_msg})
+                    continue
+                sess.result.notes, sess.result.stuck = args.get("notes", ""), bool(args.get("stuck"))
+                sess.result.missing_control = args.get("missing_control", "") or ""
+                sess.finished = True
+                outcome.tool_results.append({"tool": name, "held": False, "result": {"ok": True}})
+                continue
             obs = call.get("observation") or ""
             after = sess.after_tool(tool, args, None, obs)
             outcome.tool_results.append({"tool": name, "held": False, "result": after})
     if not sess.finished and not sess.result.limit_hit:
         sess.result.stuck = True
         sess.result.notes = sess.result.notes or "tester stopped without calling finish()"
+    sess.stop_evidence()
     outcome.stopped_by_code = stopped
     outcome.result = final_status(sess.result, expected=fix.get("expected", ""))
+    outcome.required_steps = sorted(n for n in (s.get("n") for s in fix.get("steps") or [])
+                                    if n and (fix["steps"][n - 1].get("app") not in ("none", "redmine")))
     return outcome
 
 
 def check_expectations(out: ReplayOutcome, expect: dict) -> list[str]:
     """Compare a replay against a fixture's "expect" block; returns the mismatches (empty = OK).
     Keys: verdict (or null for "reaches the judge"), note_contains, limit_hit, loop, stuck,
-    finished, stopped_by_code, logged_tools (subset of action_log tools), min_held."""
+    finished, stopped_by_code, logged_tools (subset of action_log tools), min_held,
+    unperformed_steps (plan steps never marked done), gate_pass_becomes (a claimed PASS after the done-gate)."""
     bad: list[str] = []
     sr = out.session.result
     if "verdict" in expect:
@@ -177,6 +219,12 @@ def check_expectations(out: ReplayOutcome, expect: dict) -> list[str]:
     for t in expect.get("logged_tools") or []:
         if t not in logged:
             bad.append(f"action_log has no {t!r}")
+    if "unperformed_steps" in expect:
+        got = sorted(set(out.required_steps) - set(sr.steps_done))
+        if got != sorted(expect["unperformed_steps"]):
+            bad.append(f"unperformed steps {got} != {expect['unperformed_steps']}")
+    if "gate_pass_becomes" in expect and gate_verdict(out) != expect["gate_pass_becomes"]:
+        bad.append(f"done-gate leaves {gate_verdict(out)!r}")
     held = sum(1 for x in out.tool_results if x.get("held"))
     if held < int(expect.get("min_held", 0)):
         bad.append(f"only {held} held calls, expected >= {expect['min_held']}")

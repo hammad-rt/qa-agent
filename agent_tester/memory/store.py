@@ -50,6 +50,10 @@ def _clean(text: str) -> str:
     return scrub_secrets(redact(text or ""))
 
 
+class UnsafeMemory(ValueError):
+    """The text looks like a credential, host, e-mail or record number; lessons never hold those."""
+
+
 class MemoryStore:
     def __init__(self, path: Path, embedder: Embedder | None = None):
         self.path = Path(path)
@@ -57,23 +61,39 @@ class MemoryStore:
         self.db = sqlite3.connect(self.path)
         self.db.row_factory = sqlite3.Row
         self.db.executescript(SCHEMA)
+        self._migrate()
         self.embedder = embedder
+
+    def _migrate(self) -> None:
+        """Columns added later: where a lesson was seen (environment label, deploy check) and what it conflicts with."""
+        have = {r[1] for r in self.db.execute("PRAGMA table_info(memories)")}
+        for col, typ in (("env_label", "TEXT"), ("deploy_check", "TEXT"), ("conflict_with", "INTEGER")):
+            if col not in have:
+                self.db.execute(f"ALTER TABLE memories ADD COLUMN {col} {typ}")
+        self.db.commit()
 
     # ---- write -------------------------------------------------------------------
     def add(self, kind: str, scope: str, text: str, source: str, *, area: str | None = None,
             applies_when: str | None = None, key: str | None = None, value_or_ref: str | None = None,
             secret_env: str | None = None, linked_issue: int | None = None, evidence: str | None = None,
-            status: str = "active") -> int:
+            status: str = "active", env_label: str | None = None, deploy_check: str | None = None) -> int:
         assert kind in KINDS and status in STATUSES, (kind, status)
         assert scope == "core" or scope.startswith("project:"), scope
+        raw = text
         text = _clean(text)
+        if kind != "resource":        # resources hold account values by design; everything else is a lesson
+            from ..lessons import refuse_reason
+            why = refuse_reason(raw) or refuse_reason(text)         # the raw text too: redact() would hide a host
+            if why:
+                raise UnsafeMemory(f"not saved: the text contains {why}")
         vec = self.embedder.embed(text) if self.embedder else None
         cur = self.db.execute(
             """INSERT INTO memories(kind, scope, area, applies_when, key, text, value_or_ref, secret_env, source,
-               linked_issue, evidence, status, created_at, last_confirmed_at, embedding)
-               VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+               linked_issue, evidence, status, created_at, last_confirmed_at, embedding, env_label, deploy_check)
+               VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
             (kind, scope, area, applies_when, key, text, _clean(value_or_ref) if value_or_ref else None, secret_env,
-             source, linked_issue, evidence, status, now(), now() if status == "active" else None, pack_vec(vec)))
+             source, linked_issue, evidence, status, now(), now() if status == "active" else None, pack_vec(vec),
+             env_label, deploy_check))
         self.db.commit()
         return cur.lastrowid
 

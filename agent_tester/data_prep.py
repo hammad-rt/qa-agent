@@ -406,8 +406,8 @@ def _answer(v) -> str:
 def _call(tester, plan, state, rule, app, text, read_only, case_id, key):
     """One prep turn. Like a case turn, a dropped model server is waited for and the turn replayed,
     as long as nothing was changed yet."""
-    from .coordinator import RunPaused
-    from .reliability import is_retryable, wait_for_model
+    from .coordinator import RunPaused, model_outage_pause
+    from .reliability import is_retryable
     outages = 0
     while True:
         mark = len(state.data.get("action_log", []))
@@ -420,9 +420,8 @@ def _call(tester, plan, state, rule, app, text, read_only, case_id, key):
                        if a.get("approval") in ("approved", "pre_approved")]
             if is_retryable(e) and not changed and outages < 3:
                 outages += 1
-                state.checkpoint(f"data prep {key}: model server unreachable, waiting for it to come back")
-                if wait_for_model():
-                    continue
+                model_outage_pause(state, f"data prep {key}")
+                continue
             raise
 
 

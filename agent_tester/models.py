@@ -118,8 +118,10 @@ class StepResult(BaseModel):
     notes: str = ""
     stuck: bool = False
     limit_hit: bool = False
+    paused: bool = False              # parked at a step boundary for a requested redo: not stuck, not a verdict
     loop: bool = False                # stopped because the same call repeated without progress
     needs_login: str | None = None    # tester hit a CAPTCHA/robot check at login: a person has to log in once
+    missing_control: str = ""         # finish(missing_control=...): the app lacks a control/data the step needs -> BLOCKED
 
 
 class CaseResult(BaseModel):
@@ -136,3 +138,4 @@ class CaseResult(BaseModel):
     bug_draft_ids: list[str] = Field(default_factory=list)
     severity: Literal["Critical", "High", "Medium", "Low"] | None = None   # for a new bug draft
     bug_title: str | None = None                                           # short bug title for the draft
+    reproduced: bool = False        # a second attempt of this case in the same run failed the same way (set by code)

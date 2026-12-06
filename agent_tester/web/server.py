@@ -106,6 +106,89 @@ def _cli_on(d: Path) -> bool:
     return b"agent_tester" in cmd
 
 
+def _orphaned(d: Path, st: dict | None = None) -> bool:
+    """state.json says running, but no job and no live agent_tester pid owns the run (killed, crashed, closed)."""
+    st = st if st is not None else (_read_json(d / "state.json", {}) or {})
+    return st.get("status") == "running" and not _live(d)
+
+
+def _run_cmd(pid: int) -> list[str]:
+    """argv of a live process (empty when it is gone or unreadable)."""
+    try:
+        raw = Path(f"/proc/{pid}/cmdline").read_bytes()
+    except OSError:
+        return []
+    return [a.decode(errors="replace") for a in raw.split(b"\0") if a]
+
+
+_RUN_SUBCOMMANDS = {"test", "resume", "rerun"}
+
+
+def _agent_run_pid(d: Path) -> int | None:
+    """The pid in run.pid, only when it is a live `python -m agent_tester <run subcommand>` process other than this
+    server. A stale pid reused by another program (or by the web server itself) is never returned."""
+    try:
+        pid = int((d / "run.pid").read_text().strip())
+    except (OSError, ValueError):
+        return None
+    if pid <= 1 or pid == os.getpid():
+        return None
+    argv = _run_cmd(pid)
+    for i, a in enumerate(argv[:-1]):
+        if a == "-m" and argv[i + 1] == "agent_tester":
+            rest = [x for x in argv[i + 2:] if not x.startswith("-")][:1]       # global flags may come first
+            return pid if rest and rest[0] in _RUN_SUBCOMMANDS else None
+    return None
+
+
+def _run_lock_free() -> bool:
+    """No run holds the runs/.run.lock flock (every run takes it), so nothing can be writing a run's state."""
+    import fcntl
+    try:
+        from ..config import Settings
+        lock = Settings.load().runs_dir / ".run.lock"
+    except Exception:  # noqa: BLE001
+        lock = RUNS / ".run.lock"
+    try:
+        with open(lock, "a+") as fh:
+            try:
+                fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                return False
+            fcntl.flock(fh, fcntl.LOCK_UN)
+            return True
+    except OSError:
+        return True
+
+
+def mark_paused(d: Path) -> dict:
+    """Turn an orphaned run into a paused one (resumable); never touches a live run. The run lock is checked right
+    before the write, so a resume that starts in between is not overwritten."""
+    if _live(d) or not _run_lock_free():
+        return {"error": "a run is still going; stop it first", "status": 409}
+    from ..run_state import RunState
+    st = RunState(d)
+    if st.data.get("status") != "running":
+        return {"error": f"this run is {st.data.get('status', 'unknown')}, not orphaned", "status": 409}
+    if _live(d) or not _run_lock_free():
+        return {"error": "a run just started; try again when it stops", "status": 409}
+    st.checkpoint("marked paused: the run process was gone (orphaned)", status="paused")
+    return {"ok": True}                       # run.pid is left alone: a dead pid already reads as not live
+
+
+def cancel_run(d: Path) -> dict:
+    """Ask a live terminal/other-process run to stop: SIGINT to the pid in run.pid, only when /proc shows it is a
+    `python -m agent_tester` run process (not this server, not a reused pid). The run turns it into 'paused'."""
+    pid = _agent_run_pid(d)
+    if pid is None:
+        return {"error": "no live agent_tester run process owns this run", "status": 409}
+    try:
+        os.kill(pid, signal.SIGINT)
+    except OSError as e:
+        return {"error": f"could not signal the run: {e.strerror or type(e).__name__}", "status": 409}
+    return {"ok": True}
+
+
 def _live(d: Path) -> bool:
     return _job_on(d.name) or _cli_on(d)
 
@@ -118,13 +201,38 @@ def save_guide(d: Path, text: str) -> dict:
         return {"error": "write something for the agent first", "status": 400}
     live = _live(d)
     from datetime import datetime
+    from .. import guidance as G
+    nid = G.new_id()
     with open(d / "guidance.jsonl", "a") as f:
         f.write(json.dumps({
+            "id": nid,
             "at": datetime.now().isoformat(timespec="seconds"),
             "text": text,
             "when": "live" if live else "queued",
         }) + "\n")
-    return {"ok": True, "queued": not live}
+    return {"ok": True, "queued": not live, "id": nid}
+
+
+def queue_request(d: Path, b: dict) -> dict:
+    """The page's Redo / Undo / account switch. Only appends a request: the run process owns state.json and applies it
+    at its next poll (a live run) or at resume. The case must be in this run's plan."""
+    from .. import case_queue as CQ
+    op = str(b.get("op") or "redo")
+    if op not in ("redo", "undo", "account"):
+        return {"error": "unknown queue operation", "status": 400}
+    row = {k: str(b.get(k) or "")[:200] for k in ("case", "mode", "reason", "target", "app", "account")}
+    row = {k: v for k, v in row.items() if v}
+    if op == "redo":
+        ids = {c.get("id") for c in ((_read_json(d / "state.json", {}) or {}).get("plan") or {}).get("cases") or []}
+        if row.get("case") not in ids:
+            return {"error": "that case is not in this run's plan", "status": 400}
+        row["mode"] = row.get("mode") if row.get("mode") in CQ.MODES else "after_current"
+    elif not row.get("target"):
+        return {"error": "say which queued item", "status": 400}
+    if op == "account" and "account" not in b:
+        return {"error": "say which account", "status": 400}
+    req = CQ.add_request(d, op, **row)
+    return {"ok": True, "rid": req["rid"], "queued": not _live(d)}
 
 
 def apply_headed(args: list[str], headed: bool) -> list[str]:
@@ -321,10 +429,12 @@ def run_summary(d: Path, *, jira_allow_post: bool | None = None) -> dict:
     return {"id": d.name, "task": task, "tracker": tracker_of(task), "sent": bool(st.get("tracker_comment")),
             "jira_allow_post": allow, "can_send_jira": can_send,
             "env": plan.get("env"),
-            "status": "running" if live else st.get("status", "unknown"), "cases": len(plan.get("cases") or []),
+            "status": "running" if live else ("orphaned" if st.get("status") == "running" else st.get("status", "unknown")),
+            "external": bool(live and not _job_on(d.name)), "cases": len(plan.get("cases") or []),
             "done": len(results), "counts": counts,
-            "current": next((c.get("id") for c in plan.get("cases") or [] if c.get("id") not in results
-                             and (not (st.get("mode") or {}).get("cases") or c.get("id") in (st.get("mode") or {}).get("cases"))), None) if live else None, "started": cps[0]["at"] if cps else None,
+            "current": (next((e.get("case_id") for e in st.get("queue") or [] if e.get("status") == "running"), None)
+                        or next((c.get("id") for c in plan.get("cases") or [] if c.get("id") not in results
+                                 and (not (st.get("mode") or {}).get("cases") or c.get("id") in (st.get("mode") or {}).get("cases"))), None)) if live else None, "started": cps[0]["at"] if cps else None,
             "last": cps[-1]["label"] if cps else None, "mtime": d.stat().st_mtime,
             "label": (d / "label.txt").read_text().strip() if (d / "label.txt").exists() else "",
             "report": next((f.name for f in (d / "report.html", d / "report.pdf") if f.exists()), None)}
@@ -342,7 +452,34 @@ def run_detail(d: Path) -> dict:
             "compactions": st.get("compactions") or [], "case_ledgers": st.get("case_ledgers") or {},
             "action_log": (st.get("action_log") or [])[-400:], "shots": shots, "progress": progress,
             "reports": sorted(reports), "model": st.get("model"), "mode": st.get("mode"),
-            "prompt": cli_prompt(d)}
+            "prompt": cli_prompt(d), "queue": queue_view(d, st), "guidance": guidance_view(d),
+            "usage": usage_summary(d / "trace.jsonl")}
+
+
+def guidance_view(d: Path) -> dict:
+    """Per-note delivery status for the guide box (ids, text and states only)."""
+    from .. import guidance as G
+    try:
+        return G.view(d)
+    except Exception:  # noqa: BLE001
+        return {"notes": [], "waiting_on": ""}
+
+
+def queue_view(d: Path, st: dict) -> dict:
+    """Queue entries, attempts, flaky cases and not-yet-applied requests, for the Cases tab (ids and statuses only)."""
+    if not st.get("queue"):
+        return {"entries": [], "log": [], "pending": [], "attempts": {}, "flaky": []}
+    from .. import case_queue as CQ
+    from types import SimpleNamespace
+    try:
+        return CQ.view(SimpleNamespace(data=st, dir=d))
+    except Exception:  # noqa: BLE001  a half-written state file must not break the page
+        return {"entries": [], "log": [], "pending": [], "attempts": {}, "flaky": []}
+
+
+def usage_summary(p: Path) -> dict:
+    from ..usage_log import summarize
+    return summarize(p)
 
 
 def cli_prompt(d: Path) -> dict | None:
@@ -531,6 +668,24 @@ class Handler(BaseHTTPRequestHandler):
                     return self._send(200, {"ok": True})
                 if parts[3] == "guide":            # note for the agent; live → next model call; idle → next resume/rerun
                     r = save_guide(d, b.get("text", ""))
+                    return self._send(r.pop("status", 200) if "error" in r else 200, r)
+                if parts[3] == "queue":            # Redo / Undo / account for one attempt; applied by the run itself
+                    why = self._local_json()           # it can start data-changing work, so this computer's page only
+                    if why:
+                        return self._send(403, {"error": why})
+                    r = queue_request(d, b)
+                    return self._send(r.pop("status", 200) if "error" in r else 200, r)
+                if parts[3] in ("cancel", "mark-paused"):   # this computer only, JSON from this page (as /answer)
+                    why = self._local_json() or (None if _loopback_host(self.headers.get("Host", ""))
+                                                 and _loopback_peer(self.client_address[0])
+                                                 else "this action is accepted from this computer only")
+                    if why:
+                        return self._send(403, {"error": why})
+                if parts[3] == "cancel":           # SIGINT to a live terminal run (run.pid, agent_tester run only)
+                    r = cancel_run(d)
+                    return self._send(r.pop("status", 200) if "error" in r else 200, r)
+                if parts[3] == "mark-paused":
+                    r = mark_paused(d)
                     return self._send(r.pop("status", 200) if "error" in r else 200, r)
                 if _live(d):
                     return self._send(409, {"error": "this run is still going; stop it first"})

@@ -17,6 +17,7 @@ def build_drafts(state, pack) -> dict:
     known = {b["n"]: b for b in pack.known_bugs}
     drafts, still = [], {}
     envs = {app: pack.url(app, plan.env) for app in pack.apps}
+    from .. import case_queue as CQ
     for cid, raw in state.data["results"].items():
         r = state.result(cid)
         if r.verdict not in ("FAIL", "PARTIAL"):
@@ -36,6 +37,7 @@ def build_drafts(state, pack) -> dict:
             "values": r.values, "evidence": r.evidence, "linked_cases": [cid], "task_id": plan.task_id,
             "what_this_means": r.note or "", "status": "draft", "posted_issue": None,
             "generated_case": bool(case and case.generated),
+            **_attempt_fields(state, cid, CQ),
         })
         if did not in r.bug_draft_ids:
             r.bug_draft_ids.append(did)
@@ -49,6 +51,20 @@ def build_drafts(state, pack) -> dict:
             d["status"], d["posted_issue"] = old["status"], old["posted_issue"]
     save(state.dir, out)
     state.save()
+    return out
+
+
+def _attempt_fields(state, cid: str, CQ) -> dict:
+    """A draft always describes the latest attempt. When there were earlier attempts it says so and links the
+    newest earlier one that did not pass (its verdict and evidence), so nothing from the first try is lost."""
+    done = [a for a in CQ.attempts_for(state, cid) if a.get("verdict")]
+    if len(done) < 2:
+        return {}
+    out = {"attempt": f"{done[-1]['n']} of {len(done)}"}
+    prior = CQ.previous_failed_attempt(state, cid)
+    if prior:
+        out["earlier_attempt"] = {"n": prior["n"], "verdict": prior["verdict"],
+                                  "note": (prior.get("note") or "")[:300], "evidence": list(prior.get("evidence") or [])}
     return out
 
 
@@ -71,6 +87,12 @@ def draft_text(d: dict) -> str:
         lines += ["", "*Values:* " + ", ".join(f"{k} = {v}" for k, v in d["values"].items())]
     if d.get("evidence"):
         lines += ["", "*Evidence:* " + ", ".join(d["evidence"])]
+    if d.get("attempt"):
+        lines += ["", f"*Attempt:* {d['attempt']} (this draft describes the latest attempt)"]
+        e = d.get("earlier_attempt")
+        if e:
+            lines += [f"*Earlier attempt #{e['n']}:* {e['verdict']}" + (f", {e['note']}" if e.get("note") else "")
+                      + (f". Evidence: {', '.join(e['evidence'])}" if e.get("evidence") else "")]
     lines += ["", f"*Linked cases:* {', '.join(d['linked_cases'])} (task #{d['task_id']})", "",
               f"*What this means:* {d['what_this_means']}"]
     if d.get("generated_case"):

@@ -5,9 +5,14 @@ discovery found. Later cases in the same run and every later run read it back, s
 Record ids (order numbers, record= values) are stripped: records change, routes don't."""
 from __future__ import annotations
 
+import logging
 import re
 from datetime import date
 from pathlib import Path
+
+from . import lessons
+
+log = logging.getLogger(__name__)
 
 HEADER = ("# What the agent learned\n\nWritten by the agent after each run (routes, recipes, how the app behaves, and where it got stuck).\n"
           "Edit or delete freely; wrong lines are worse than none.\n")
@@ -73,33 +78,70 @@ def _words(s: str) -> set[str]:
     return {w for w in re.split(r"[^a-z0-9]+", (s or "").lower()) if len(w) > 2}
 
 
-def read(pack_root, area: str | None, app: str, title: str = "") -> list[str]:
+_STUCK = re.compile(r"^\s*(?:stuck|dead[- ]end)\b", re.I)
+CONFLICT_NOTE = " (conflicts with another lesson from a different environment or deploy; verify before relying on it)"
+
+
+def is_stuck_line(line: str) -> bool:
+    """Old poisoned lines ("Stuck (loop): ..."): never a recipe, never a reason to skip discovery."""
+    return bool(_STUCK.match(line or ""))
+
+
+def read(pack_root, area: str | None, app: str, title: str = "", steps: list[str] | None = None,
+         skipped: list[str] | None = None) -> list[str]:
+    """Lines for this area/app. Stuck lines and retired lines are never returned. When `steps` is given, a tagged
+    line is used only if its step words overlap the case's by >= 0.5; the others are appended to `skipped`.
+    Tags are stripped from what is returned; a line in conflict with another environment's lesson carries a note."""
     p = path_for(pack_root)
     if not p or not p.is_file():
         return []
     want = _words(f"{area or ''} {title}")
+    case_kw = lessons.key_words(list(steps or []) + [title]) if steps is not None else None
     out = []
     for key, lines in _sections(p.read_text()).items():
         k_area, _, k_app = key.rpartition(":")
         if k_app != app:
             continue
         if k_area == (area or "general") or (want & _words(k_area)):
-            out += lines
+            for ln in lines:
+                tags = lessons.parse_tags(ln)
+                if is_stuck_line(ln) or "retired" in tags:
+                    continue
+                if case_kw is not None and tags.get("steps") and \
+                        lessons.overlap(tags["steps"].split(), case_kw) < 0.5:
+                    if skipped is not None:
+                        skipped.append(lessons.strip_tags(ln))
+                    continue
+                clean = lessons.strip_tags(ln)
+                out.append(clean + CONFLICT_NOTE if "conflict" in tags else clean)
     return out
 
 
+_DATE_TAIL = re.compile(r"\s*\(\d{4}-\d\d-\d\d.*?\)$")
+
+
+def _body(x: str) -> str:
+    return _DATE_TAIL.sub("", lessons.strip_tags(x)).strip()
+
+
 def add(pack_root, area: str | None, app: str, line: str) -> bool:
-    """Append one line under '## <area>:<app>'. Skips near-duplicates. Returns True if written."""
+    """Append one line under '## <area>:<app>'. Skips near-duplicates and anything shaped like a credential, host,
+    e-mail or record number (never saved). Returns True if written."""
     p = path_for(pack_root)
     line = (line or "").strip().replace("\n", " ")
     if not p or not line:
         return False
+    why = lessons.refuse_reason(line)
+    if why:
+        log.warning("learned.md: refused to save a line that contains %s", why)
+        return False
     text = p.read_text() if p.is_file() else HEADER
     key = f"{area or 'general'}:{app}"
     secs = _sections(text)
-    body = re.sub(r"\s*\(\d{4}-\d\d-\d\d.*?\)$", "", line)
-    if any(re.sub(r"\s*\(\d{4}-\d\d-\d\d.*?\)$", "", x) == body for x in secs.get(key, [])):
+    body = _body(line)
+    if any(_body(x) == body for x in secs.get(key, [])):
         return False
+    text, line = _settle_contradictions(text, secs.get(key, []), line)
     entry = f"- {line}"
     if f"## {key}\n" in text:
         text = text.replace(f"## {key}\n", f"## {key}\n{entry}\n", 1)
@@ -109,56 +151,76 @@ def add(pack_root, area: str | None, app: str, line: str) -> bool:
     return True
 
 
-def record_route(pack_root, area, app, case_id, verdict, actions) -> str | None:
+def _settle_contradictions(text: str, existing: list[str], new: str) -> tuple[str, str]:
+    """A new Behaviour line that says the opposite of an old one. Both seen on the same environment label and
+    deploy check: the old one is retired (tagged, not deleted). Otherwise both are kept and flagged."""
+    if not new.startswith(BEHAVIOUR_PREFIX):
+        return text, new
+    pn = lessons.parse_tags(new)
+    for old in existing:
+        if not old.startswith(BEHAVIOUR_PREFIX) or "retired" in lessons.parse_tags(old) or not lessons.contradicts(old, new):
+            continue
+        po = lessons.parse_tags(old)
+        if lessons.same_conditions(po, pn):
+            text = text.replace(f"- {old}", f"- {old} [retired: replaced by run {pn.get('run', '?')}]", 1)
+        else:
+            if "conflict" not in po:
+                text = text.replace(f"- {old}", f"- {old} [conflict: other environment or deploy]", 1)
+            if "conflict" not in lessons.parse_tags(new):
+                new = f"{new} [conflict: other environment or deploy]"
+    return text, new
+
+
+def _with_tags(body: str, tags: str) -> str:
+    return f"{body} {tags}" if tags else body
+
+
+def record_route(pack_root, area, app, case_id, verdict, actions, tags: str = "") -> str | None:
     hops = route_from_actions(actions, app)
     if not hops:
         return None
-    line = "Route: " + " -> ".join(hops) + f" ({date.today().isoformat()}, {case_id} {verdict})"
+    line = _with_tags("Route: " + " -> ".join(hops), tags) + f" ({date.today().isoformat()}, {case_id} {verdict})"
     return line if add(pack_root, area, app, line) else None
 
 
 BEHAVIOUR_PREFIX = "Behaviour: "
 
 
-def record_behaviour(pack_root, area, app, text: str, case_id: str) -> str | None:
+def record_behaviour(pack_root, area, app, text: str, case_id: str, tags: str = "") -> str | None:
     """How the app reacts (silent rejects, new tabs, values that need a reload). Written next to the routes so
     later cases read it before they start. Record ids are stripped like routes."""
     body = scrub(text)[:600]
     if len(body) < 12:
         return None
-    line = f"{BEHAVIOUR_PREFIX}{body} ({date.today().isoformat()}, {case_id})"
+    line = _with_tags(f"{BEHAVIOUR_PREFIX}{body}", tags) + f" ({date.today().isoformat()}, {case_id})"
     return line if add(pack_root, area, app, line) else None
 
 
-def record_recipe(pack_root, area, app, what: str, actions: list[dict]) -> str | None:
+def record_recipe(pack_root, area, app, what: str, actions: list[dict], tags: str = "") -> str | None:
     """A procedure that worked end to end (e.g. creating test data), data-changing steps included, so the next
     case or run follows it instead of working it out again."""
     hops = route_from_actions(actions, app, limit=30, changes=True)
     if len(hops) < 2:
         return None
-    line = f"Recipe ({scrub(what)}): " + " -> ".join(hops) + f" ({date.today().isoformat()})"
+    line = _with_tags(f"Recipe ({scrub(what)}): " + " -> ".join(hops), tags) + f" ({date.today().isoformat()})"
     return line if add(pack_root, area, app, line) else None
 
-def record_stuck(pack_root, area, app, case_id: str, why: str, notes: str,
-                 actions: list[dict] | None = None) -> str | None:
-    """What went wrong on a failed or stuck turn: so the next run of the same area reads it before it starts
-    and does not repeat the same dead end. Includes the last route, what explore said was already tried, and
-    the tester's own note. Record ids are stripped like routes."""
-    hops = route_from_actions(actions or [], app, limit=12, changes=True)
+def stuck_note(case_id: str, why: str, notes: str, actions: list[dict] | None = None, app: str = "") -> str:
+    """What a stuck, looped or blocked turn hit, for THIS RUN only (state.json, a redo reads it as "already
+    tried"). It is never written to the pack: a stuck or failed run teaches the pack nothing, so no dead ends
+    and no half-routes reach learned.md. Record ids are stripped."""
+    hops = route_from_actions(actions or [], app, limit=12, changes=True) if app else []
     tried: list[str] = []
     for a in reversed(actions or []):
         if a.get("tool") == "explore":
             tried = [scrub(str(t)) for t in (a.get("args") or {}).get("tried") or [] if t][:8]
             break
-    note = scrub((notes or "").strip())[:280]
-    kind = "loop" if "loop" in (why or "").lower() or "repeat" in (why or "").lower() else "stuck"
-    parts = [f"Stuck ({kind}): {scrub(why or 'stopped').strip()[:120]}"]
+    parts = [f"{case_id}: {scrub(why or 'stopped').strip()[:120]}"]
     if hops:
         parts.append("reached " + " -> ".join(hops[-8:]))
     if tried:
         parts.append("already tried: " + "; ".join(tried))
+    note = scrub((notes or "").strip())[:280]
     if note:
         parts.append("note: " + note)
-    parts.append("Next time: do not repeat the same clicks; pick a route that was not tried, or finish stuck if none.")
-    line = ". ".join(parts) + f" ({date.today().isoformat()}, {case_id})"
-    return line if add(pack_root, area, app, line) else None
+    return ". ".join(parts)

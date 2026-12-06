@@ -36,22 +36,25 @@ class Learned(unittest.TestCase):
 
 
 class StuckKB(unittest.TestCase):
-    def test_stuck_line_keeps_tried_and_route(self):
+    def test_stuck_turn_is_run_only_and_never_a_recipe(self):
         with tempfile.TemporaryDirectory() as d:
             acts = [
                 {"app": "crm", "tool": "browser_click", "args": {"element": "CREATE"}},
                 {"app": "crm", "tool": "browser_select_option", "approval": "approved",
                  "args": {"element": "status", "values": ["Ready to Ship"]}},
-                {"app": "crm", "tool": "browser_click", "approval": "approved", "args": {"element": "Save"}},
                 {"app": "crm", "tool": "explore",
                  "args": {"why": "browser_click was repeated 4 times",
                           "tried": ["select:e554:ready to ship", "click:e114"]}},
             ]
-            line = learned.record_stuck(Path(d), "rewards", "crm", "E1",
-                                        "kept repeating the same action without progress",
-                                        "stuck at Ready to Ship", acts)
-            self.assertIsNotNone(line)
-            self.assertIn("Stuck (loop)", line)
-            self.assertIn("already tried", line)
-            self.assertIn("reached", line)
-            self.assertTrue(any("Stuck" in x for x in learned.read(Path(d), "rewards", "crm")))
+            note = learned.stuck_note("E1", "kept repeating the same action without progress", "stuck at Ready to Ship", acts, "crm")
+            self.assertIn("already tried", note)
+            self.assertIn("reached", note)
+            self.assertFalse(hasattr(learned, "record_stuck"))              # nothing in the pack can be written from a stuck turn
+            self.assertFalse((Path(d) / "learned.md").exists())
+            # an old poisoned line in the pack is never returned (so never a recipe, never a reason to skip discovery)
+            (Path(d) / "learned.md").write_text(
+                "# x\n\n## rewards:crm\n- Stuck (loop): kept repeating. reached click 'X'. (2026-12-03, TC3)\n"
+                "- Route: open /a -> click 'B' (2026-12-03, TC1 PASS)\n")
+            got = learned.read(Path(d), "rewards", "crm")
+            self.assertEqual(len(got), 1)
+            self.assertTrue(got[0].startswith("Route:"))

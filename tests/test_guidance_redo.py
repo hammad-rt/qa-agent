@@ -119,11 +119,14 @@ class RedoDetect(unittest.TestCase):
             CQ.ensure(st, plan)
             _write_notes(st,
                          "use another order it doesn't have to be the one already used",
+                         "for TC1 use another order than before",
                          "so redo TC1")
             self.assertEqual(G.infer_redo(st, plan), 1)
             texts = [e for e in CQ.entries(st) if e["status"] == "queued" and e["kind"] == "redo"][0]["guidance"]
             self.assertTrue(any("so redo TC1" in t for t in texts))
-            self.assertTrue(any("another order" in t for t in texts))
+            self.assertTrue(any("for TC1 use another order" in t for t in texts))
+            # an untargeted note is not swallowed by the redo batch: it stays for the case running now
+            self.assertFalse(any(t.startswith("use another order it doesn") for t in texts))
             self.assertEqual(G.infer_redo(st, plan), 0)
 
     def test_undelivered_listed(self):
@@ -206,10 +209,10 @@ class RedoRunLoop(unittest.TestCase):
             self.assertTrue(redo_briefs)
             texts = " ".join(redo_briefs[0].get("redo_guidance") or [])
             self.assertIn("so redo TC1", texts)
-            self.assertIn("another order", texts)
-            # The live TC2 session must not be handed the batch meant for the redo.
+            self.assertNotIn("another order", texts)
+            # The untargeted note stays with the live TC2; only the redo request itself is kept from it.
             leaked_text = " ".join(x or "" for x in leaked)
-            self.assertNotIn("another order", leaked_text)
+            self.assertIn("another order", leaked_text)
             self.assertNotIn("so redo TC1", leaked_text)
             self.assertEqual(st.result("TC1").verdict, "PASS")
             self.assertEqual(st.result("TC1").note, "redone")

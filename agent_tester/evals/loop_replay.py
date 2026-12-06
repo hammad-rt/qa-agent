@@ -170,6 +170,10 @@ def replay(fix: dict, run_dir: Path, *, pack=None) -> ReplayOutcome:
         stopped = False
         while True:
             for ev in [e for e in events if e.get("before_call") == model.index]:
+                if ev.get("guidance"):                      # a note typed in the web page: {"id", "text"}
+                    with open(sess.state.dir / "guidance.jsonl", "a") as gf:
+                        gf.write(json.dumps({"at": "2026-12-03T12:00:00", **ev["guidance"]}) + "\n")
+                    continue
                 from .. import case_queue as CQ
                 req = dict(ev["queue_request"])
                 CQ.add_request(sess.state.dir, req.pop("op"), **req)
@@ -225,8 +229,9 @@ def check_expectations(out: ReplayOutcome, expect: dict) -> list[str]:
     """Compare a replay against a fixture's "expect" block; returns the mismatches (empty = OK).
     Keys: verdict (or null for "reaches the judge"), note_contains, limit_hit, loop, stuck,
     finished, stopped_by_code, logged_tools (subset of action_log tools), min_held, paused, tool_calls (calls that ran
-    before the stop), queue_status ({case: status} among that case's entries), unperformed_steps (plan steps never
-    marked done), gate_pass_becomes (a claimed PASS after the done-gate)."""
+    before the stop), queue_status ({case: status} among that case's entries), max_held, note_status ({note id:
+    status}), notes_in_view (texts the model is shown), unperformed_steps (plan steps never marked done),
+    gate_pass_becomes (a claimed PASS after the done-gate)."""
     bad: list[str] = []
     sr = out.session.result
     if "verdict" in expect:
@@ -261,6 +266,18 @@ def check_expectations(out: ReplayOutcome, expect: dict) -> list[str]:
         if st not in got:
             bad.append(f"queue status of {cid} is {got}, expected {st}")
     held = sum(1 for x in out.tool_results if x.get("held"))
+    if "max_held" in expect and held > int(expect["max_held"]):
+        bad.append(f"{held} calls were held, expected <= {expect['max_held']}")
+    if expect.get("note_status") or expect.get("notes_in_view"):
+        from .. import guidance as G
+        sts = {n["id"]: n["status"] for n in G.view(out.session.state.dir)["notes"]}
+        for nid, st in (expect.get("note_status") or {}).items():
+            if sts.get(nid) != st:
+                bad.append(f"note {nid} is {sts.get(nid)!r}, expected {st!r}")
+        view = " ".join(getattr(out.session, "_guidance_notes", []))
+        for t in expect.get("notes_in_view") or []:
+            if t not in view:
+                bad.append(f"the model's view lacks {t!r}")
     if held < int(expect.get("min_held", 0)):
         bad.append(f"only {held} held calls, expected >= {expect['min_held']}")
     return bad

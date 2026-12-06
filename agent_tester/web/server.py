@@ -118,13 +118,16 @@ def save_guide(d: Path, text: str) -> dict:
         return {"error": "write something for the agent first", "status": 400}
     live = _live(d)
     from datetime import datetime
+    from .. import guidance as G
+    nid = G.new_id()
     with open(d / "guidance.jsonl", "a") as f:
         f.write(json.dumps({
+            "id": nid,
             "at": datetime.now().isoformat(timespec="seconds"),
             "text": text,
             "when": "live" if live else "queued",
         }) + "\n")
-    return {"ok": True, "queued": not live}
+    return {"ok": True, "queued": not live, "id": nid}
 
 
 def queue_request(d: Path, b: dict) -> dict:
@@ -365,7 +368,16 @@ def run_detail(d: Path) -> dict:
             "compactions": st.get("compactions") or [], "case_ledgers": st.get("case_ledgers") or {},
             "action_log": (st.get("action_log") or [])[-400:], "shots": shots, "progress": progress,
             "reports": sorted(reports), "model": st.get("model"), "mode": st.get("mode"),
-            "prompt": cli_prompt(d), "queue": queue_view(d, st)}
+            "prompt": cli_prompt(d), "queue": queue_view(d, st), "guidance": guidance_view(d)}
+
+
+def guidance_view(d: Path) -> dict:
+    """Per-note delivery status for the guide box (ids, text and states only)."""
+    from .. import guidance as G
+    try:
+        return G.view(d)
+    except Exception:  # noqa: BLE001
+        return {"notes": [], "waiting_on": ""}
 
 
 def queue_view(d: Path, st: dict) -> dict:

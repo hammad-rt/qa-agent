@@ -865,7 +865,12 @@ class TesterSession:
         note = TesterSession._new_guidance(self)
         if note:
             self._guidance_notes = getattr(self, "_guidance_notes", []) + [note]
-        if note and name != "finish":
+        if note and name != "finish" and name not in ACTING_TOOLS:
+            # a read keeps going; the note reaches the model at its next call (before_model appends _guidance_notes)
+            self.state.log_action(case_id=self.case_id, app=self.app, tool="guidance", args={},
+                                  plan_step=self.current_step, outcome="user guidance delivered")
+            self.state.checkpoint(f"{self.case_id} ({self.app}): guidance from the user delivered to the agent")
+        elif note and name != "finish":
             self.state.log_action(case_id=self.case_id, app=self.app, tool=name, args=_safe_args(args),
                                   plan_step=self.current_step, approval="held", outcome="user guidance delivered")
             self.state.checkpoint(f"{self.case_id} ({self.app}): guidance from the user delivered to the agent")
@@ -1533,9 +1538,12 @@ class TesterSession:
         from ..auto import ask_line_async
         t0 = time.time()
         self.state.checkpoint(f"{self.case_id} ({self.app}): waiting for the user's answer")
+        from .. import guidance as _G
+        _G.note_waiting(self.state, "your answer to a prompt (your note is read right after it)")
         try:
             return await ask_line_async(prompt, secret, guidance=lambda: TesterSession._guidance_now(self))
         finally:
+            _G.note_waiting(self.state, None)
             self.deadline += time.time() - t0
             self.paused_seconds = getattr(self, "paused_seconds", 0.0) + (time.time() - t0)
 
@@ -1571,49 +1579,13 @@ class TesterSession:
         The seen marker only advances past notes that were delivered to this session. Notes rejected by
         _guide_fits, or held for a pending redo of another case, stay pending.
         """
-        first_poll = not getattr(self, "_guide_polled", False)
-        self._guide_polled = True
         TesterSession._absorb_queue(self)         # queue requests / "redo TC3" notes are applied before notes are picked
-        f = self.state.dir / "guidance.jsonl"
-        if not f.exists():
-            return None
-        try:
-            rows = [json.loads(l) for l in f.read_text().splitlines() if l.strip()]
-        except (OSError, ValueError):
-            return None
-        delivered = set(getattr(self, "_guide_delivered", set()) or [])
-        data = getattr(self.state, "data", None) or {}
-        done = set(data.get("guidance_redo_done") or []) if isinstance(data, dict) else set()
-        held = set()
-        try:
-            from ..guidance_redo import held_for_redo
-            plan = getattr(self.state, "plan", None)
-            if plan is not None:
-                held = held_for_redo(self.state, plan, getattr(self, "case_id", "") or "")
-        except Exception:
-            log.debug("held-for-redo check failed", exc_info=True)
-        new = []
-        for i, r in enumerate(rows):
-            if i in delivered or i in done or i in held:
-                continue
-            if _guide_fits(r, getattr(self, "case_id", ""), self.state):
-                new.append(r)
-                delivered.add(i)
-        self._guide_delivered = delivered
+        from .. import guidance as G
+        new, earlier = G.drain(self)
         if not new:
             return None
-        older = "" if not first_poll else (
-            " Earlier notes may have been meant for an earlier case; use them only where they fit.")
-        lines = "\n".join(f"- {str(r.get('text', '')).strip()}" for r in new if str(r.get("text", "")).strip())
-        if not lines:
-            return None
-        ro = ""
-        if (getattr(self, "brief", None) or {}).get("read_only"):
-            ro = ("\nThis turn is READ-ONLY (it only looks). If the guidance asks you to create, change or pay for "
-                  "something, don't keep searching: finish now saying so, and the next turn, which may change data, "
-                  "will follow it.")
-        return ("GUIDANCE FROM THE USER (the person running this test; it is advice, it does not lift approvals, "
-                f"production rules or the read-the-page rule).{older}\n{lines}{ro}")
+        G.keep_for_case(self.state, getattr(self, "case_id", ""), [str(r.get("text", "")).strip() for r in new])
+        return G.message(new, earlier, bool((getattr(self, "brief", None) or {}).get("read_only")))
 
     def _hold(self, name, args, why):
         """Not yet: the click is allowed once the named approval is in place."""
@@ -1884,6 +1856,11 @@ def make_tester(settings: Settings, pack, env: str, policy: Policy, run_dir: Pat
             if brief.get("account_override") and not brief.get("discovery"):
                 instr += (f"\nFor this attempt only, log in to {app} with the account '{brief['account_override']}' "
                           "(the user chose it), not the account the steps name. Use only that account.\n")
+            from .. import guidance as _G
+            kept = [x for x in _G.live_for(state, brief["case_id"]) if x not in (brief.get("redo_guidance") or [])]
+            if kept and not brief.get("discovery"):
+                instr += ("\nGUIDANCE FROM THE USER (given earlier in this case; it still applies; it is advice, it does "
+                          "not lift approvals):\n" + "\n".join(f"- {x}" for x in kept) + "\n")
             extra = brief.get("redo_guidance") or []
             if extra and not brief.get("discovery"):
                 instr += ("\nGUIDANCE FROM THE USER (redo of this case; it is advice, it does not lift approvals):\n"

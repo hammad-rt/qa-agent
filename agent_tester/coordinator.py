@@ -411,6 +411,7 @@ def _run_case(plan, case, state, testers, judge, max_retries, manual_login=None,
         if why:
             return CaseResult(case_id=case.id, verdict="SKIPPED", expected=case.expected, note=why)
     results: list[StepResult] = []
+    case_mark = len(state.data["action_log"])                   # where this case's actions start
     for app, steps in app_turns(case):
         if app in ("none", "redmine"):
             continue
@@ -438,7 +439,19 @@ def _run_case(plan, case, state, testers, judge, max_retries, manual_login=None,
                 if outage:                            # model server dropped: wait for it, then replay this turn
                     outages += 1
                     attempt -= 1
-                    model_outage_pause(state, f"{case.id} ({app})")
+                    try:
+                        model_outage_pause(state, f"{case.id} ({app})")
+                    except RunPaused:
+                        earlier = [a for a in state.data["action_log"][case_mark:log_mark]
+                                   if a.get("case_id") == case.id and a.get("approval") in ("approved", "pre_approved")]
+                        if not earlier:
+                            raise                     # nothing changed yet: resume replays the case safely
+                        # an earlier turn of this case changed data: a resume would repeat it, so keep the evidence
+                        return CaseResult(case_id=case.id, verdict="AGENT INCOMPLETE", expected=case.expected,
+                                          values={k: v for r in results for k, v in r.values.items()},
+                                          evidence=[s for r in results for s in r.screenshots],
+                                          note=f"the model server stayed unreachable during {app}; an earlier step "
+                                               "already changed data, so the case was not replayed: check the record")
                     continue
                 if changed or attempt > max_retries:  # never replay a turn that changed data; mark the case and go on
                     state.checkpoint(f"{case.id} ({app}) failed: {type(e).__name__}: {e}")
@@ -504,7 +517,14 @@ def _run_case(plan, case, state, testers, judge, max_retries, manual_login=None,
                 break
             except Exception as e:                # noqa: BLE001
                 if left and is_retryable(e):      # model server dropped: wait for it and ask the judge again
-                    model_outage_pause(state, f"{case.id}: judge")
+                    try:
+                        model_outage_pause(state, f"{case.id}: judge")
+                    except RunPaused as rp:       # the testing is done: keep its evidence, don't replay it on resume
+                        return CaseResult(case_id=case.id, verdict="AGENT INCOMPLETE", expected=case.expected,
+                                          values={k: v for r in results for k, v in r.values.items()},
+                                          evidence=[s for r in results for s in r.screenshots],
+                                          note=f"not judged: {rp}. The steps ran and their evidence is kept; "
+                                               "rerun this case to get a verdict")
                     continue
                 raise
     except RunPaused:

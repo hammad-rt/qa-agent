@@ -116,18 +116,36 @@ class OutagePause(unittest.TestCase):
         self.assertEqual(self.state.data["results"], {})
         self.assertIn("stayed unreachable", self.state.data["checkpoints"][-1]["label"])
 
-    def test_judge_outage_pauses_too(self):
+    def test_judge_outage_keeps_the_evidence_and_does_not_replay(self):
         from agent_tester.models import StepResult
 
         def tester(app, brief, state):
-            return StepResult(case_id=brief["case_id"], app=app, steps_done=[0])
+            return StepResult(case_id=brief["case_id"], app=app, steps_done=[0], screenshots=["tc1-1.png"])
 
         def judge(b, a, r, s):
             raise ConnectionError("model down")
         with mock.patch("agent_tester.reliability.wait_for_model", return_value=False):
-            with self.assertRaises(RunPaused):
-                run_plan(self.plan(), self.state, {"portal": tester}, judge)
-        self.assertEqual(self.state.data["status"], "paused")
+            res = run_plan(self.plan(), self.state, {"portal": tester}, judge)
+        self.assertEqual(res["TC1"].verdict, "AGENT INCOMPLETE")
+        self.assertEqual(res["TC1"].evidence, ["tc1-1.png"])                  # the testing done is kept
+        self.assertIn("not judged", res["TC1"].note)
+
+    def test_outage_after_an_earlier_turn_changed_data_keeps_the_case(self):
+        from agent_tester.models import StepResult
+        plan = TestPlan(task_id=1, cases=[PlannedCase(id="TC1", title="t", steps=[
+            Step(text="save on portal", app="portal"), Step(text="check crm", app="crm")])])
+
+        def portal(app, brief, state):
+            state.log_action(case_id="TC1", app=app, tool="browser_click", args={}, approval="approved")
+            return StepResult(case_id="TC1", app=app, steps_done=[1], screenshots=["saved.png"])
+
+        def crm(app, brief, state):
+            raise ConnectionError("dns failure")
+        with mock.patch("agent_tester.reliability.wait_for_model", return_value=False):
+            res = run_plan(plan, self.state, {"portal": portal, "crm": crm}, lambda *a: None)
+        self.assertEqual(res["TC1"].verdict, "AGENT INCOMPLETE")         # not paused: a resume would save again
+        self.assertEqual(res["TC1"].evidence, ["saved.png"])
+        self.assertIn("already changed data", res["TC1"].note)
 
     def test_heartbeat_once_a_minute(self):
         def fake_wait(on_tick=None, **k):
@@ -169,7 +187,7 @@ class Orphans(unittest.TestCase):
         st = json.loads((self.d / "state.json").read_text())
         self.assertEqual(st["status"], "paused")
         self.assertIn("orphaned", st["checkpoints"][-1]["label"])
-        self.assertFalse((self.d / "run.pid").exists())
+        self.assertTrue((self.d / "run.pid").exists())               # left alone: a dead pid reads as not live
         self.assertEqual(W.run_summary(self.d)["status"], "paused")
         self.assertEqual(W.mark_paused(self.d)["status"], 409)      # no longer running
 
@@ -183,9 +201,40 @@ class Orphans(unittest.TestCase):
         with mock.patch.object(W.os, "kill") as k:
             self.assertEqual(W.cancel_run(self.d)["status"], 409)      # dead pid: nothing signalled
             k.assert_not_called()
-            with mock.patch.object(W, "_cli_on", return_value=True):
+            with mock.patch.object(W, "_agent_run_pid", return_value=999999):
                 self.assertEqual(W.cancel_run(self.d), {"ok": True})
             k.assert_called_once_with(999999, W.signal.SIGINT)
+
+    def test_run_pid_must_be_an_agent_tester_run_process(self):
+        import subprocess
+        import sys
+        import time
+        (self.d / "run.pid").write_text(f"{os.getpid()}\n")
+        self.assertIsNone(W._agent_run_pid(self.d))                    # never this server / this process
+        procs = {}
+        for name, argv in (("other", ["-c", "import time;time.sleep(20)", "agent_tester"]),
+                           ("web", ["-c", "import time;time.sleep(20)", "-m", "agent_tester", "web"]),
+                           ("run", ["-c", "import time;time.sleep(20)", "-m", "agent_tester", "--headed", "test"])):
+            procs[name] = subprocess.Popen([sys.executable, *argv])
+        try:
+            for name, pr in procs.items():
+                for _ in range(100):                                   # wait until exec has replaced the cmdline
+                    if b"time.sleep" in Path(f"/proc/{pr.pid}/cmdline").read_bytes():
+                        break
+                    time.sleep(0.02)
+                (self.d / "run.pid").write_text(f"{pr.pid}\n")
+                self.assertEqual(W._agent_run_pid(self.d), pr.pid if name == "run" else None, name)
+        finally:
+            for pr in procs.values():
+                pr.kill()
+                pr.wait()
+
+    def test_mark_paused_refuses_while_a_run_holds_the_lock(self):
+        with mock.patch.object(W, "_run_lock_free", return_value=False):
+            self.assertEqual(W.mark_paused(self.d)["status"], 409)
+        with mock.patch.object(W, "_run_lock_free", side_effect=[True, False]):   # a resume started in between
+            self.assertEqual(W.mark_paused(self.d)["status"], 409)
+        self.assertEqual(json.loads((self.d / "state.json").read_text())["status"], "running")
 
     def test_detail_has_usage(self):
         (self.d / "trace.jsonl").write_text(json.dumps({"usage": {"prompt": 3, "completion": 1, "total": 4}}) + "\n")
@@ -229,6 +278,11 @@ class HttpE2E(unittest.TestCase):
                     self.assertEqual(detail["summary"]["status"], "orphaned")
                     self.assertEqual(call("/api/runs/185929-x/cancel", {})[0], 409)
                     self.assertEqual(call("/api/runs/185929-x/mark-paused", {}, "text/plain")[0], 403)
+                    req = urllib.request.Request(base + "/api/runs/185929-x/cancel", data=b"{}", headers={
+                        "Content-Type": "application/json", "Host": "evil.example:8765"})   # DNS-rebinding page
+                    with self.assertRaises(urllib.error.HTTPError) as cm:
+                        urllib.request.urlopen(req, timeout=10)
+                    self.assertEqual(cm.exception.code, 403)
                     self.assertEqual(call("/api/runs/185929-x/mark-paused", {})[0], 200)
                     self.assertEqual(call("/api/runs/185929-x")[1]["summary"]["status"], "paused")
                     self.assertEqual(call("/api/runs/185929-x/mark-paused", {})[0], 409)

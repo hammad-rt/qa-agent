@@ -148,7 +148,8 @@ class Memory:
                 continue
             if not (r.actual or "").strip() or not r.evidence:
                 continue                              # no judge evidence: not a confirmed finding
-            text = f"{r.case_id} on #{task_id}: expected {r.expected}; actual {r.actual}".strip()
+            from ..learned import scrub      # an order number or host in the finding is stripped, the finding kept
+            text = scrub(f"{r.case_id} on #{task_id}: expected {r.expected}; actual {r.actual}")
             kw = {"env_label": self.context.get("env"), "deploy_check": self.context.get("deploy")}
             seen = [c for c in self.store.query(self.scopes, ["open_bug_found"], statuses=("needs_recheck",))
                     if c.get("source") == "run_unconfirmed" and c.get("linked_issue") == task_id

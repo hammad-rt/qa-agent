@@ -119,6 +119,26 @@ class Shapes(unittest.TestCase):
             self.assertEqual(data["portal"]["user"], "username")
 
 
+    @mock.patch.dict("os.environ", {"LOGIN_LEARN": "1", "PORTAL_PW_T": "Kestrel4Blue"})
+    def test_login_values_that_are_real_logins_are_refused_and_dropped(self):
+        """A plain username and password (no @, no symbols) pass the shape check, so they are compared with the
+        logins this run knows: the typed ones and the pack's accounts."""
+        from agent_tester.helpers.core import login_form as LF
+        with tempfile.TemporaryDirectory() as d:
+            pack = SimpleNamespace(root=d, config={"apps": {"portal": {"accounts": {
+                "buyer": {"username": "Sidney07Test", "password_env": "PORTAL_PW_T"}}}}})
+            p = Path(d) / "learned_logins.json"
+            ctx = SimpleNamespace(pack=pack, app="crm", state=None)
+            p.write_text(json.dumps({"portal": {"user": "Sidney07Test", "password": "Kestrel4Blue", "submit": "Log In"}}))
+            LF._save_learned(ctx, {"user": "user_name", "password": "username_password", "submit": "Log In"},
+                             typed=("crmuser", "crm-pass-1"))
+            data = json.loads(p.read_text())
+            self.assertNotIn("portal", data)                       # old entry with the real login is dropped
+            self.assertEqual(data["crm"]["user"], "user_name")
+            LF._save_learned(ctx, {"user": "crmuser", "password": "pw", "submit": "Log In"}, typed=("crmuser", "x"))
+            self.assertEqual(json.loads(p.read_text())["crm"]["user"], "user_name")   # typed username refused
+
+
 class Tags(unittest.TestCase):
     def test_tags_round_trip_and_dedupe(self):
         prov = {"run": "185929-1", "ticket": "185929", "env": "staging", "deploy": "confirmed"}
@@ -246,9 +266,14 @@ class OpenBugs(unittest.TestCase):
         row = self.mem.store.get(ids[0])
         self.assertEqual((row["status"], row["linked_issue"], row["evidence"], row["env_label"]), ("active", 7, "run1", "staging"))
 
-    def test_unsafe_text_is_dropped(self):
+    def test_order_number_is_masked_and_email_is_dropped(self):
         r = CaseResult(case_id="TC1", verdict="FAIL", expected="x", actual="order A1186 shows 5", evidence=["a.png"], reproduced=True)
-        self.assertEqual(self.mem.record_open_bugs([r], "run1", 7), [])
+        ids = self.mem.record_open_bugs([r], "run1", 7)                 # the finding is kept, the order number is not
+        self.assertEqual(len(ids), 1)
+        self.assertNotIn("A1186", self.mem.store.get(ids[0])["text"])
+        r2 = CaseResult(case_id="TC2", verdict="FAIL", expected="x", actual="mail went to bob@corp.com", evidence=["a.png"],
+                        reproduced=True)
+        self.assertEqual(self.mem.record_open_bugs([r2], "run1", 7), [])
 
     def test_mark_reproduced(self):
         with tempfile.TemporaryDirectory() as d:

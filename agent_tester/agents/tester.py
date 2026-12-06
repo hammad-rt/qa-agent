@@ -96,6 +96,7 @@ def _hard_stop_in(e: BaseException) -> bool:
 
 
 LOOP_WARN, LOOP_STOP = 3, 5          # same call repeated this often without progress: warn, then stop
+PAUSE_GRACE = 8                        # polls with a "now" redo waiting before it pauses without a mark_step
 WAIT_SLICE = 2.0                      # seconds: a long browser_wait_for runs in slices this long so guidance can end it
 IDLE_READS = 8                       # page reads in a row with nothing done in between: stalled, not working
 BODY_STALE_ACTS = int(os.environ.get("BODY_STALE_ACTS", "6"))   # acting calls while the page body stays the same
@@ -468,6 +469,7 @@ class TesterSession:
         self.env_block = ""             # set when a helper found the environment down: the turn ends BLOCKED
         self._finish_refused = False
         self._body_sig, self._body_same_snaps, self._body_acts = "", 0, 0   # unchanged-page tracking
+        self._log_mark = len((getattr(state, "data", None) or {}).get("action_log") or [])   # this turn's first action
         self.keep_emails = keep_emails
         self.last_snapshot = ""
         self.current_step: int | None = None
@@ -618,9 +620,8 @@ class TesterSession:
             (e.g. which of two similar menus the case means, or whether an unexpected screen is normal).
             Never ask for passwords or codes. At most 3 questions per case; the answer is shown in the report."""
             from ..auto import is_auto
-            hit = s._pending_redo_hit() if hasattr(s, "_pending_redo_hit") else None
-            if hit and (s.case_id or "").upper() not in {c.upper() for c in (hit.get("cases") or [])}:
-                return s._end_paused_for_redo(hit)
+            if s._pause_poll(wake=True):                  # a "now" redo does not wait for the answer
+                return {"error": "paused for a requested redo; this case continues afterwards. Stop now."}
             s.asked = getattr(s, "asked", 0) + 1
             if s.asked > 3:
                 return {"error": "question limit reached for this case; decide from the page or finish(stuck=True)"}
@@ -649,8 +650,11 @@ class TesterSession:
             message; after a reload the old value is back (silent reject)" or "Print opens in a new tab".
             Only what you saw on the page. No record ids, names or passwords."""
             from .. import learned
-            line = learned.record_behaviour(s.state.data.get("pack_root"), s.brief.get("area"), s.app,
-                                            redact(text), s.case_id)
+            if s.brief.get("account_override"):          # an attempt on a switched account teaches the pack nothing
+                line = None
+            else:
+                line = learned.record_behaviour(s.state.data.get("pack_root"), s.brief.get("area"), s.app,
+                                                redact(text), s.case_id)
             s.state.log_action(case_id=s.case_id, app=s.app, tool="note_behaviour", args={"text": redact(text)[:2000]},
                                plan_step=s.current_step)
             return {"saved": bool(line)} if line else {"saved": False, "note": "already known or too short"}
@@ -779,6 +783,11 @@ class TesterSession:
                 return {"error": f"params_json is not JSON: {e}"}
             if s.brief.get("read_only") and info.meta.get("changes_data"):
                 return {"error": "this turn is read-only; data-changing helpers are not allowed"}
+            swap = s.brief.get("account_override")
+            if swap and name == "login_form" and isinstance(params, dict) and params.get("account") != swap:
+                s.state.checkpoint(f"{s.case_id}: this attempt logs in to {s.app} as {swap}, as the user chose for "
+                                   "this attempt only")
+                params["account"] = swap
             shots = s.ev.shots.resolve()
             shots.mkdir(parents=True, exist_ok=True)
             browser = McpBrowser(adk_caller(s.toolset, tool_context), evidence_dir=shots)
@@ -850,6 +859,9 @@ class TesterSession:
             # finish() already ran: the case is over. Some models answer the finish response with the same calls
             # again (mark_step x4 + finish, forever); end the turn here instead of asking the model again.
             raise TesterHardStop("finished")
+        if name != "finish" and TesterSession._pause_poll(self):
+            raise TesterHardStop("paused for a requested redo")
+        self._last_tool = name
         note = TesterSession._new_guidance(self)
         if note:
             self._guidance_notes = getattr(self, "_guidance_notes", []) + [note]
@@ -1259,6 +1271,8 @@ class TesterSession:
         """Keep the model's history small: only the last KEEP_PAGE_READS browser results stay whole; older ones
         are replaced by a one-line placeholder (the tester can take a new snapshot)."""
         contents = getattr(llm_request, "contents", None)
+        if TesterSession._pause_poll(self):
+            raise TesterHardStop("paused for a requested redo")
         from . import history_compact as HC
         if HC.enabled() and contents is not None:
             try:
@@ -1427,39 +1441,59 @@ class TesterSession:
         return ("XSRF / acceptable-referer page detected. Do not browser_navigate to this admin deep-link again. "
                 "Open the screen via the discovery menu/label path (Home or Administration menu), then continue.")
 
-    def _pending_redo_hit(self):
-        """If a new note asks to redo a finished case, announce it and return the hit."""
-        from ..guidance_redo import announce_pending_redo, pending_redo
-        plan = getattr(self.state, "plan", None)
+    def _absorb_queue(self) -> None:
+        """Turn web requests and "redo TC3" notes into queue entries now, so the page shows them at once."""
+        state = getattr(self, "state", None)
+        plan = getattr(state, "plan", None) if isinstance(getattr(state, "data", None), dict) else None
         if plan is None:
-            return None
+            return
+        from .. import case_queue as CQ
         try:
-            hit = pending_redo(self.state, plan)
-        except Exception:
-            log.debug("pending redo check failed", exc_info=True)
-            return None
-        if hit:
-            announce_pending_redo(self.state, hit)
-        return hit
+            CQ.absorb(state, plan)
+        except Exception:  # noqa: BLE001  the queue must never break a tool call
+            log.debug("queue absorb failed", exc_info=True)
 
-    def _end_paused_for_redo(self, hit: dict) -> dict:
-        """Stop a stuck case so a requested redo is not blocked waiting on the user."""
-        from ..guidance_redo import pause_for_redo_note
-        cases = hit.get("cases") or []
-        note = pause_for_redo_note(cases)
-        self.result.stuck = True
-        self.result.notes = note
-        self.finished = True
-        data = getattr(self.state, "data", None)
-        if isinstance(data, dict):
-            data.setdefault("notes", []).append(note)
-        checkpoint = getattr(self.state, "checkpoint", None)
-        if callable(checkpoint):
-            checkpoint(f"{self.case_id}: {note}")
-        save = getattr(self.state, "save", None)
-        if callable(save):
-            save()
-        return {"error": f"{note}. The redo runs next. Call finish(notes, stuck=True) now."}
+    def _pause_poll(self, wake: bool = False) -> bool:
+        """Apply queue requests (web Redo, "redo TC3" notes) and, for a "now" redo, park this case at a step boundary.
+        Returns True when the turn must end now (the caller raises TesterHardStop or tells the model to stop).
+        A pause only happens right after a mark_step (the step boundary), when a long wait was woken by the redo, or
+        after PAUSE_GRACE polls without one, and never once an approved data change ran in this turn: then the redo
+        simply runs after this case."""
+        state = getattr(self, "state", None)
+        data = getattr(state, "data", None)
+        if not isinstance(data, dict) or getattr(self, "finished", False) is True:
+            return False
+        brief = getattr(self, "brief", None) or {}
+        if brief.get("discovery") or brief.get("data_prep") or brief.get("read_only"):
+            return False
+        plan = getattr(state, "plan", None)
+        if plan is None:
+            return False
+        from .. import case_queue as CQ
+        try:
+            CQ.absorb(state, plan)
+            entry = CQ.running_entry(state, self.case_id)
+            if not entry or not entry.get("pause_requested"):
+                self._pause_polls = 0
+                return False
+            self._pause_polls = getattr(self, "_pause_polls", 0) + 1
+            at_boundary = wake or getattr(self, "_last_tool", None) == "mark_step" or self._pause_polls > PAUSE_GRACE
+            if not at_boundary:
+                return False
+            mark = getattr(self, "_log_mark", 0)
+            if any(a.get("case_id") == self.case_id and a.get("approval") in ("approved", "pre_approved")
+                   for a in data.get("action_log", [])[mark:]):
+                CQ.deny_pause(state, entry, "this turn already changed data, and a pause could repeat or drop that change")
+                return False
+            self.result.paused = True
+            self.result.notes = "paused for a requested redo"
+            self.finished = True
+            self.state.log_action(case_id=self.case_id, app=self.app, tool="paused", args={},
+                                  plan_step=self.current_step, outcome="paused for a requested redo")
+            return True
+        except Exception:  # noqa: BLE001  the queue must never break a tool call
+            log.debug("pause poll failed", exc_info=True)
+            return False
 
     def _attempt(self) -> int:
         """Which attempt of this case is running (1 = first). The case queue records it in
@@ -1479,7 +1513,18 @@ class TesterSession:
             self.state.log_action(case_id=self.case_id, app=self.app, tool="guidance", args={},
                                   plan_step=self.current_step, outcome="user guidance delivered (during a wait)")
             self.state.checkpoint(f"{self.case_id} ({self.app}): guidance from the user delivered to the agent")
-        return note
+            return note
+        entry = None
+        try:
+            from .. import case_queue as CQ
+            entry = CQ.running_entry(self.state, self.case_id)
+        except Exception:  # noqa: BLE001
+            pass
+        if entry and entry.get("pause_requested") and not (self.brief or {}).get("discovery"):
+            self._pause_polls = PAUSE_GRACE + 1       # a "now" redo wakes a long wait like a note does
+            return ("A redo of another case was requested now. Wrap up the step you are on and call mark_step; this "
+                    "case is then paused and continues afterwards.")
+        return None
 
     async def wait_for_user(self, prompt: str, secret: bool = False):
         """Ask the person (console or web card) without blocking the event loop, so MCP, heartbeats and the
@@ -1528,9 +1573,7 @@ class TesterSession:
         """
         first_poll = not getattr(self, "_guide_polled", False)
         self._guide_polled = True
-        poll = getattr(self, "_pending_redo_hit", None)
-        if callable(poll):
-            poll()
+        TesterSession._absorb_queue(self)         # queue requests / "redo TC3" notes are applied before notes are picked
         f = self.state.dir / "guidance.jsonl"
         if not f.exists():
             return None
@@ -1838,6 +1881,9 @@ def make_tester(settings: Settings, pack, env: str, policy: Policy, run_dir: Pat
             if brief.get("read_only") and not brief.get("discovery"):
                 instr += "\nThis turn is READ-ONLY: log in and read values only. Never change anything."
 
+            if brief.get("account_override") and not brief.get("discovery"):
+                instr += (f"\nFor this attempt only, log in to {app} with the account '{brief['account_override']}' "
+                          "(the user chose it), not the account the steps name. Use only that account.\n")
             extra = brief.get("redo_guidance") or []
             if extra and not brief.get("discovery"):
                 instr += ("\nGUIDANCE FROM THE USER (redo of this case; it is advice, it does not lift approvals):\n"

@@ -9,6 +9,7 @@ from pathlib import Path
 
 from jinja2 import Environment, select_autoescape
 
+from .. import case_queue as CQ
 from ..redact import redact
 
 ORDER = ["PASS", "FAIL", "PARTIAL", "BLOCKED", "NOT VERIFIED", "NOT VERIFIED (cache)", "NOT TESTED", "SKIPPED", "AGENT INCOMPLETE"]
@@ -46,6 +47,7 @@ th{background:#f5f5f5;text-align:left}h2{border-bottom:2px solid #eee;padding-bo
 {% if r and (loop.index|string) in done.get(c.id, []) %} ✓{% endif %}</li>{% endfor %}</ol>
 <table><tr><th style="width:50%">Expected</th><th>Actual</th></tr><tr><td>{{ c.expected or (r.expected if r else '') }}{% if c.expected_source %}<br><span class="muted">source: {{ c.expected_source }}</span>{% endif %}</td><td>{{ r.actual if r else '' }}</td></tr></table>
 {% if r and r.values %}<p>{% for k, v in r.values.items() %}<code>{{ k }} = {{ v }}</code> {% endfor %}</p>{% endif %}
+{% if attempts.get(c.id) %}<div><b>Attempts:</b> {{ attempts[c.id] }}{% if c.id in flaky %} <b>{{ flaky[c.id] }}</b>{% endif %}</div>{% endif %}
 {% if r and r.note %}<div class="{{ 'mean' if r.verdict != 'PASS' else '' }}"><b>{{ 'What this means' if r.verdict != 'PASS' else 'Note' }}:</b> {{ r.note }}</div>{% endif %}
 {% if r and r.lessons_applied %}<p class="muted">Lessons applied: {{ r.lessons_applied | join(', ') }}</p>{% endif %}
 {% if r and r.evidence %}<div class="shots">{% for item in evidence_items(r.evidence) %}{% if item.kind == 'img' %}{% if item.ok %}<img src="{{ item.src }}" alt="{{ item.name }}">{% else %}<span class="muted">missing evidence: {{ item.name }}</span> {% endif %}{% else %}<span class="muted">{{ item.name }}</span> {% endif %}{% endfor %}</div>{% endif %}
@@ -121,7 +123,9 @@ def build_report(state, pack=None, pdf: bool | None = None) -> Path:
         learned=state.data.get("learned"), model=state.data.get("model"), notes=state.data.get("notes", []), tool_requests=state.data.get("tool_requests", []),
         evidence_items=evidence_items, partial=bool(not_run), not_run=not_run, selected=selected,
         done_count=len([c for c in selected if c in results]), run_status=state.data.get("status"),
-        last_label=cps[-1]["label"] if cps else "")
+        last_label=cps[-1]["label"] if cps else "",
+        attempts={cid: CQ.attempts_line(state, cid) for cid in results if CQ.attempts_line(state, cid)},
+        flaky={cid: CQ.flaky_note(state, cid) for cid in results if CQ.flaky(state, cid)})
     out = state.dir / "report.html"
     page = redact(html)
     for key, uri in images.items():

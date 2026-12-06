@@ -118,6 +118,7 @@ class StepResult(BaseModel):
     notes: str = ""
     stuck: bool = False
     limit_hit: bool = False
+    paused: bool = False              # parked at a step boundary for a requested redo: not stuck, not a verdict
     loop: bool = False                # stopped because the same call repeated without progress
     needs_login: str | None = None    # tester hit a CAPTCHA/robot check at login: a person has to log in once
     missing_control: str = ""         # finish(missing_control=...): the app lacks a control/data the step needs -> BLOCKED

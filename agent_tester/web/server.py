@@ -106,6 +106,89 @@ def _cli_on(d: Path) -> bool:
     return b"agent_tester" in cmd
 
 
+def _orphaned(d: Path, st: dict | None = None) -> bool:
+    """state.json says running, but no job and no live agent_tester pid owns the run (killed, crashed, closed)."""
+    st = st if st is not None else (_read_json(d / "state.json", {}) or {})
+    return st.get("status") == "running" and not _live(d)
+
+
+def _run_cmd(pid: int) -> list[str]:
+    """argv of a live process (empty when it is gone or unreadable)."""
+    try:
+        raw = Path(f"/proc/{pid}/cmdline").read_bytes()
+    except OSError:
+        return []
+    return [a.decode(errors="replace") for a in raw.split(b"\0") if a]
+
+
+_RUN_SUBCOMMANDS = {"test", "resume", "rerun"}
+
+
+def _agent_run_pid(d: Path) -> int | None:
+    """The pid in run.pid, only when it is a live `python -m agent_tester <run subcommand>` process other than this
+    server. A stale pid reused by another program (or by the web server itself) is never returned."""
+    try:
+        pid = int((d / "run.pid").read_text().strip())
+    except (OSError, ValueError):
+        return None
+    if pid <= 1 or pid == os.getpid():
+        return None
+    argv = _run_cmd(pid)
+    for i, a in enumerate(argv[:-1]):
+        if a == "-m" and argv[i + 1] == "agent_tester":
+            rest = [x for x in argv[i + 2:] if not x.startswith("-")][:1]       # global flags may come first
+            return pid if rest and rest[0] in _RUN_SUBCOMMANDS else None
+    return None
+
+
+def _run_lock_free() -> bool:
+    """No run holds the runs/.run.lock flock (every run takes it), so nothing can be writing a run's state."""
+    import fcntl
+    try:
+        from ..config import Settings
+        lock = Settings.load().runs_dir / ".run.lock"
+    except Exception:  # noqa: BLE001
+        lock = RUNS / ".run.lock"
+    try:
+        with open(lock, "a+") as fh:
+            try:
+                fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                return False
+            fcntl.flock(fh, fcntl.LOCK_UN)
+            return True
+    except OSError:
+        return True
+
+
+def mark_paused(d: Path) -> dict:
+    """Turn an orphaned run into a paused one (resumable); never touches a live run. The run lock is checked right
+    before the write, so a resume that starts in between is not overwritten."""
+    if _live(d) or not _run_lock_free():
+        return {"error": "a run is still going; stop it first", "status": 409}
+    from ..run_state import RunState
+    st = RunState(d)
+    if st.data.get("status") != "running":
+        return {"error": f"this run is {st.data.get('status', 'unknown')}, not orphaned", "status": 409}
+    if _live(d) or not _run_lock_free():
+        return {"error": "a run just started; try again when it stops", "status": 409}
+    st.checkpoint("marked paused: the run process was gone (orphaned)", status="paused")
+    return {"ok": True}                       # run.pid is left alone: a dead pid already reads as not live
+
+
+def cancel_run(d: Path) -> dict:
+    """Ask a live terminal/other-process run to stop: SIGINT to the pid in run.pid, only when /proc shows it is a
+    `python -m agent_tester` run process (not this server, not a reused pid). The run turns it into 'paused'."""
+    pid = _agent_run_pid(d)
+    if pid is None:
+        return {"error": "no live agent_tester run process owns this run", "status": 409}
+    try:
+        os.kill(pid, signal.SIGINT)
+    except OSError as e:
+        return {"error": f"could not signal the run: {e.strerror or type(e).__name__}", "status": 409}
+    return {"ok": True}
+
+
 def _live(d: Path) -> bool:
     return _job_on(d.name) or _cli_on(d)
 
@@ -346,7 +429,8 @@ def run_summary(d: Path, *, jira_allow_post: bool | None = None) -> dict:
     return {"id": d.name, "task": task, "tracker": tracker_of(task), "sent": bool(st.get("tracker_comment")),
             "jira_allow_post": allow, "can_send_jira": can_send,
             "env": plan.get("env"),
-            "status": "running" if live else st.get("status", "unknown"), "cases": len(plan.get("cases") or []),
+            "status": "running" if live else ("orphaned" if st.get("status") == "running" else st.get("status", "unknown")),
+            "external": bool(live and not _job_on(d.name)), "cases": len(plan.get("cases") or []),
             "done": len(results), "counts": counts,
             "current": (next((e.get("case_id") for e in st.get("queue") or [] if e.get("status") == "running"), None)
                         or next((c.get("id") for c in plan.get("cases") or [] if c.get("id") not in results
@@ -368,7 +452,8 @@ def run_detail(d: Path) -> dict:
             "compactions": st.get("compactions") or [], "case_ledgers": st.get("case_ledgers") or {},
             "action_log": (st.get("action_log") or [])[-400:], "shots": shots, "progress": progress,
             "reports": sorted(reports), "model": st.get("model"), "mode": st.get("mode"),
-            "prompt": cli_prompt(d), "queue": queue_view(d, st), "guidance": guidance_view(d)}
+            "prompt": cli_prompt(d), "queue": queue_view(d, st), "guidance": guidance_view(d),
+            "usage": usage_summary(d / "trace.jsonl")}
 
 
 def guidance_view(d: Path) -> dict:
@@ -390,6 +475,11 @@ def queue_view(d: Path, st: dict) -> dict:
         return CQ.view(SimpleNamespace(data=st, dir=d))
     except Exception:  # noqa: BLE001  a half-written state file must not break the page
         return {"entries": [], "log": [], "pending": [], "attempts": {}, "flaky": []}
+
+
+def usage_summary(p: Path) -> dict:
+    from ..usage_log import summarize
+    return summarize(p)
 
 
 def cli_prompt(d: Path) -> dict | None:
@@ -584,6 +674,18 @@ class Handler(BaseHTTPRequestHandler):
                     if why:
                         return self._send(403, {"error": why})
                     r = queue_request(d, b)
+                    return self._send(r.pop("status", 200) if "error" in r else 200, r)
+                if parts[3] in ("cancel", "mark-paused"):   # this computer only, JSON from this page (as /answer)
+                    why = self._local_json() or (None if _loopback_host(self.headers.get("Host", ""))
+                                                 and _loopback_peer(self.client_address[0])
+                                                 else "this action is accepted from this computer only")
+                    if why:
+                        return self._send(403, {"error": why})
+                if parts[3] == "cancel":           # SIGINT to a live terminal run (run.pid, agent_tester run only)
+                    r = cancel_run(d)
+                    return self._send(r.pop("status", 200) if "error" in r else 200, r)
+                if parts[3] == "mark-paused":
+                    r = mark_paused(d)
                     return self._send(r.pop("status", 200) if "error" in r else 200, r)
                 if _live(d):
                     return self._send(409, {"error": "this run is still going; stop it first"})

@@ -6,7 +6,7 @@ Testers and the judge are injected callables so this file has no LLM dependency:
 """
 from __future__ import annotations
 
-from .reliability import is_retryable, wait_for_model
+from .reliability import is_retryable
 
 import logging
 import re
@@ -22,6 +22,28 @@ log = logging.getLogger(__name__)
 
 Tester = Callable[[str, dict, RunState], StepResult]
 Judge = Callable[[dict, list, list, RunState], CaseResult]
+
+
+def model_outage_pause(state, label: str) -> None:
+    """The model server dropped: wait for it (LLM_OUTAGE_WAIT, default 300 s) with a visible paused state and a
+    heartbeat in the checkpoints. Returns when it answers; if it stays down the run is paused (resumable) and
+    RunPaused is raised, instead of the case being marked AGENT INCOMPLETE."""
+    import os
+    budget = int(float(os.environ.get("LLM_OUTAGE_WAIT", "300") or 0))
+    state.checkpoint(f"paused: model server unreachable ({label}); waiting up to {budget}s for it", status="paused")
+    last = [0.0]
+
+    def tick(waited, _max):
+        if waited - last[0] >= 60:                # one line a minute, not one per probe
+            last[0] = waited
+            state.checkpoint(f"paused: model server still unreachable after {int(waited)}s ({label})")
+
+    from . import reliability
+    if reliability.wait_for_model(on_tick=tick):
+        state.checkpoint(f"model server is back ({label}); continuing", status="running")
+        return
+    state.checkpoint(f"paused: model server stayed unreachable ({label}); resume the run when it is back", status="paused")
+    raise RunPaused(f"the model server stayed unreachable for {budget}s ({label})")
 
 
 class RunPaused(RuntimeError):
@@ -472,6 +494,7 @@ def _run_case(plan, case, state, testers, judge, max_retries, manual_login=None,
     turn_marks: list[tuple[str, list[int], int, int]] = []     # (app, step idx, log start, log end) per tester turn
     if not resume:                                    # notes of an earlier, unfinished attempt never reach a later PASS
         (state.data.get("pending_behaviour") or {}).pop(case.id, None)
+    case_mark = len(state.data["action_log"])                   # where this case's actions start
     for turn_i, (app, steps) in enumerate(app_turns(case)):
         if resume and turn_i < resume["turn"]:
             continue                                  # finished before the pause
@@ -507,15 +530,24 @@ def _run_case(plan, case, state, testers, judge, max_retries, manual_login=None,
                 if outage:                            # model server dropped: wait for it, then replay this turn
                     outages += 1
                     attempt -= 1
-                    state.checkpoint(f"{case.id} ({app}): model server unreachable, waiting for it to come back")
                     from . import guidance as _G
                     _G.note_waiting(state, "the model server (your note is read at the first call after it returns)")
                     try:
-                        back = wait_for_model()
+                        model_outage_pause(state, f"{case.id} ({app})")
+                    except RunPaused:
+                        earlier = [a for a in state.data["action_log"][case_mark:log_mark]
+                                   if a.get("case_id") == case.id and a.get("approval") in ("approved", "pre_approved")]
+                        if not earlier:
+                            raise                     # nothing changed yet: resume replays the case safely
+                        # an earlier turn of this case changed data: a resume would repeat it, so keep the evidence
+                        return CaseResult(case_id=case.id, verdict="AGENT INCOMPLETE", expected=case.expected,
+                                          values={k: v for r in results for k, v in r.values.items()},
+                                          evidence=[s for r in results for s in r.screenshots],
+                                          note=f"the model server stayed unreachable during {app}; an earlier step "
+                                               "already changed data, so the case was not replayed: check the record")
                     finally:
                         _G.note_waiting(state, None)
-                    if back:
-                        continue
+                    continue
                 if changed or attempt > max_retries:  # never replay a turn that changed data; mark the case and go on
                     state.checkpoint(f"{case.id} ({app}) failed: {type(e).__name__}: {e}")
                     return CaseResult(case_id=case.id, verdict="AGENT INCOMPLETE", expected=case.expected,
@@ -592,16 +624,22 @@ def _run_case(plan, case, state, testers, judge, max_retries, manual_login=None,
                 break
             except Exception as e:                # noqa: BLE001
                 if left and is_retryable(e):      # model server dropped: wait for it and ask the judge again
-                    state.checkpoint(f"{case.id}: judge lost the model server, waiting for it to come back")
                     from . import guidance as _G
                     _G.note_waiting(state, "the model server (your note is read at the first call after it returns)")
                     try:
-                        back = wait_for_model()
+                        model_outage_pause(state, f"{case.id}: judge")
+                    except RunPaused as rp:       # the testing is done: keep its evidence, don't replay it on resume
+                        return CaseResult(case_id=case.id, verdict="AGENT INCOMPLETE", expected=case.expected,
+                                          values={k: v for r in results for k, v in r.values.items()},
+                                          evidence=[s for r in results for s in r.screenshots],
+                                          note=f"not judged: {rp}. The steps ran and their evidence is kept; "
+                                               "rerun this case to get a verdict")
                     finally:
                         _G.note_waiting(state, None)
-                    if back:
-                        continue
+                    continue
                 raise
+    except RunPaused:
+        raise
     except Exception as e:                        # noqa: BLE001  judge output unusable; keep the run going
         return CaseResult(case_id=case.id, verdict="AGENT INCOMPLETE", expected=case.expected,
                           values={k: v for r in results for k, v in r.values.items()},

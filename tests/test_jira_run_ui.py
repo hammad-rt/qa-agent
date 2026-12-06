@@ -97,7 +97,8 @@ class Base(unittest.TestCase):
 class PageChrome(unittest.TestCase):
     def test_new_run_accepts_jira_keys_and_send_button_is_gated_in_js(self):
         self.assertIn('placeholder="Redmine # or Jira KEY-123"', INDEX)
-        self.assertIn('aria-label="Redmine number or Jira key"', INDEX)
+        self.assertIn('id="source"', INDEX)
+        self.assertIn('aria-label="Ticket source"', INDEX)
         self.assertNotIn('inputmode="numeric"', INDEX)
         self.assertIn('id="jiraSendBtn"', INDEX)
         self.assertIn("Send results to Jira", INDEX)

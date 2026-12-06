@@ -539,6 +539,109 @@ def _oauth_page(ok: bool, msg: str) -> str:
             f"<p>{html.escape(msg)}</p></div></body>")
 
 
+# Tickets fetched on the run screen, by (tracker, id). The run starts from this copy (see /api/start), so the
+# cases come from exactly what the card showed and related tickets are not fetched twice. Read only.
+_TICKETS: dict[tuple[str, str], dict] = {}
+_TICKETS_LOCK = threading.Lock()
+_TICKETS_KEEP = 20
+_CACHE_FILE_MAX_AGE_S = 86400
+
+
+def _fetch_ticket_snapshot(kind: str, task_id):
+    """Fetch the ticket and what the run reads with it (Test Cases, parent, subtasks, related). Returns (snap, pack)."""
+    from ..config import Settings
+    from ..main import _tc_prefix, tracker_for
+    from ..preflight.pack_loader import NoPackFound, find_pack
+    from ..preflight.tracker import MemoClient, build_snapshot
+    settings = Settings.load()
+    memo = MemoClient(tracker_for(settings, task_id))
+    first = memo.issue(task_id)
+    proj = str(task_id).rsplit("-", 1)[0] if kind == "jira" else (first.get("project") or {}).get("id")
+    try:
+        pack = find_pack(settings.packs_dir, [proj])
+    except NoPackFound:
+        pack = None
+    prefix = _tc_prefix(pack, kind) if pack is not None else "Test Cases - "
+    snap = build_snapshot(memo, kind, task_id, prefix)
+    with _TICKETS_LOCK:
+        _TICKETS[(kind, str(task_id))] = snap
+        while len(_TICKETS) > _TICKETS_KEEP:
+            _TICKETS.pop(next(iter(_TICKETS)))
+    return snap, pack
+
+
+def _pack_for_snapshot(snap: dict):
+    from ..config import Settings
+    from ..preflight.pack_loader import NoPackFound, find_pack
+    issue = snap["main"]["issue"]
+    proj = str(snap["task_id"]).rsplit("-", 1)[0] if snap["kind"] == "jira" else (issue.get("project") or {}).get("id")
+    try:
+        return find_pack(Settings.load().packs_dir, [proj])
+    except NoPackFound:
+        return None
+
+
+def _ticket_get(q: dict) -> tuple[int, dict]:
+    """Read-only ticket card for the run screen. Never creates, edits or comments on an issue."""
+    from ..preflight.jira import JiraError
+    from ..preflight.redmine import RedmineError
+    from ..preflight.tracker import TRACKERS, parse_task_ref, preview_from_snapshot, snapshot_fresh
+    ref = str(q.get("task") or "").strip()
+    forced = str(q.get("tracker") or "").strip().lower() or None
+    if forced and forced not in TRACKERS:
+        return 400, {"error": "tracker must be redmine or jira"}
+    if not ref:
+        return 400, {"error": "enter a Redmine task number or a Jira key like PROJ-123"}
+    try:
+        kind, task_id = parse_task_ref(ref, forced)
+        refresh = str(q.get("refresh") or "") in ("1", "true", "yes")
+        with _TICKETS_LOCK:
+            snap = _TICKETS.get((kind, str(task_id)))
+        cached = bool(snap) and not refresh and snapshot_fresh(snap)
+        pack = _pack_for_snapshot(snap) if cached else None
+        if not cached:
+            snap, pack = _fetch_ticket_snapshot(kind, task_id)
+        card = preview_from_snapshot(snap, pack, str(q.get("env") or "") or None)
+        card["cached"] = cached
+        return 200, card
+    except ValueError as e:
+        return 400, {"error": str(e)}
+    except (RedmineError, JiraError) as e:
+        msg = str(e)
+        body = {"error": msg}
+        if any(x in msg.lower() for x in ("not set", "settings", "not connected", "connect jira", "sign in")):
+            body["connect"] = True
+        return 400, body
+    except OSError as e:                      # network down, DNS, refused
+        return 502, {"error": f"cannot reach the tracker: {type(e).__name__}"}
+
+
+def _ticket_cache_file(kind: str, task_id) -> Path | None:
+    """The ticket copy the run screen showed, as a file for `--ticket-cache`. Older than QA_TICKET_CACHE_S (default
+    5 min): fetched again first. Never fetched on this screen: None, and the run fetches it itself as before."""
+    from ..preflight.tracker import snapshot_fresh, write_snapshot
+    with _TICKETS_LOCK:
+        snap = _TICKETS.get((kind, str(task_id)))
+    if snap is None:
+        return None
+    if not snapshot_fresh(snap):
+        try:
+            from ..preflight.tracker import parse_task_ref
+            snap, _pack = _fetch_ticket_snapshot(kind, parse_task_ref(str(task_id), kind)[1])
+        except Exception:                     # noqa: BLE001  the run will fetch it and report the real error
+            return None
+    d = RUNS / ".ticket-cache"
+    path = d / f"{kind}-{task_id}-{int(time.time())}-{uuid.uuid4().hex[:6]}.json"
+    write_snapshot(path, snap)
+    for old in d.glob("*.json"):
+        try:
+            if time.time() - old.stat().st_mtime > _CACHE_FILE_MAX_AGE_S:
+                old.unlink()
+        except OSError:
+            pass
+    return path
+
+
 class Handler(BaseHTTPRequestHandler):
     def log_message(self, *a):
         pass
@@ -613,6 +716,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(200, settings_api.get_settings())
             if parts == ["api", "jira", "oauth", "status"]:
                 return self._send(200, jira_oauth.status(_jira_allow_post()))
+            if parts == ["api", "ticket"]:
+                return self._send(*_ticket_get(q))
             if parts == ["api", "jira", "oauth", "callback"]:
                 # Atlassian sends the browser here. No Origin rule applies to a navigation; the one-shot state does.
                 # The redirect is always http://127.0.0.1:<port>, so a real callback only comes from this computer.
@@ -836,12 +941,21 @@ class Handler(BaseHTTPRequestHandler):
                         return self._send(404, {"error": "no such run"})
                     args = ["resume", str(d)]
                 else:
-                    from ..preflight.tracker import parse_task_ref
+                    from ..preflight.tracker import TRACKERS, parse_task_ref
+                    forced = str(b.get("tracker") or "").strip().lower() or None
+                    if forced and forced not in TRACKERS:
+                        return self._send(400, {"error": "tracker must be redmine or jira"})
                     try:
-                        task = str(parse_task_ref(str(b.get("task", "")).strip())[1])
+                        kind, task = parse_task_ref(str(b.get("task", "")).strip(), forced)
+                        task = str(task)
                     except ValueError:
                         return self._send(400, {"error": "enter a Redmine task number or a Jira key like PROJ-123"})
                     args = ["test", task, "--env", str(b.get("env") or "staging")]
+                    if forced:
+                        args += ["--tracker", forced]
+                    cache = _ticket_cache_file(kind, task)
+                    if cache is not None:
+                        args += ["--ticket-cache", str(cache)]
                     if str(b.get("cases") or "").strip():
                         args += ["--cases", str(b["cases"]).replace(" ", "")]
                     if b.get("dry_run"):

@@ -17,7 +17,13 @@ h1 .logo{width:28px;height:28px;border-radius:8px;display:grid;place-items:cente
 h1 small{font-weight:400;color:var(--mute);font-size:12px;margin-left:auto}
 h2{font-size:16px;margin:0 0 8px;font-weight:600}
 .new{padding:14px 18px;border-bottom:1px solid var(--line);display:grid;grid-template-columns:minmax(0,1fr);gap:8px}
-.new .row{display:flex;gap:8px;min-width:0}.new .row>*{flex:1 1 0;min-width:0}.new .row select{flex:0 0 120px}.row.rbar>*{flex:none}
+.new .row{display:flex;gap:8px;min-width:0}.new .row>*{flex:1 1 0;min-width:0}.new .row select{flex:0 0 120px}.new .row select#source{flex:0 0 108px}.row.rbar>*{flex:none}
+.ticket{padding:8px 10px;border:1px solid var(--line2);border-radius:var(--r);background:var(--panel2);font-size:13px;max-height:260px;overflow:auto}
+.ticket h3{margin:0 0 6px;font-size:14px;font-weight:650;line-height:1.3}.ticket .meta{color:var(--mute);font-size:12px;margin:0 0 8px}
+.ticket .body,.ticket li{white-space:pre-wrap;overflow-wrap:anywhere}.ticket ul{margin:6px 0 0;padding:0 0 0 16px}
+.ticket .atts{margin-top:8px;color:var(--mute)}
+.ticket h4{margin:10px 0 4px;font-size:12px;font-weight:600;color:var(--mute);text-transform:none}.ticket .rel{margin:0;padding:0;list-style:none}.ticket .rel li{display:flex;gap:6px;white-space:normal}.ticket .via{flex:none;font-size:11px;color:var(--mute);border:1px solid var(--line2);border-radius:10px;padding:0 6px}
+.ticket .envline{margin:0 0 8px;font-size:12px}.ticket .envwarn{margin:0 0 8px;padding:6px 8px;border-radius:var(--r-sm);background:var(--warn-bg);color:var(--warn);font-size:12px}.ticket .envwarn.block{background:#3b0d0d;color:#fca5a5}.ticket .ok{color:#86efac}.ticket .no{color:var(--warn)}
 .fl{font-size:12px;color:var(--mute);margin-bottom:-4px}
 input,select,button,textarea{min-width:0;max-width:100%;font:inherit;font-size:14px;color:var(--text);background:#0a0f1c;border:1px solid var(--line2);border-radius:var(--r-sm);padding:8px 10px;transition:border-color var(--t),background var(--t),box-shadow var(--t)}
 input::placeholder,textarea::placeholder{color:#7b879c}
@@ -152,8 +158,12 @@ input[type=checkbox]{width:16px;height:16px;accent-color:var(--acc);cursor:point
   <h1><span class="logo"><svg class="i" viewBox="0 0 24 24"><path d="M9 11l3 3 8-8"/><path d="M20 12v7a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h9"/></svg></span>QA Agent<small>localhost</small></h1>
   <div class="side-settings"><button class="side-btn" id="setBtn" type="button" aria-pressed="false" onclick="toggleSettings()"><svg class="i" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg>Settings</button></div>
   <div class="new">
-    <label class="fl" for="task">New run</label><div class="row"><input id="task" aria-label="Redmine number or Jira key" placeholder="Redmine # or Jira KEY-123" onkeydown="if(event.key=='Enter')start(false)"><select id="env" aria-label="Environment"><option>staging</option><option>pre-prod</option><option>production</option><option value="local">local</option></select></div>
-    <select id="scope" aria-label="What to test" title="A feature can be tested with all its subtasks and related tickets, or on its own"><option value="all">Feature + subtasks and related tickets</option><option value="only">Only this ticket</option></select>
+    <label class="fl" for="task">New run</label>
+    <div class="row"><select id="source" aria-label="Ticket source" title="Where to fetch the ticket from" onchange="onSourceChange()"><option value="redmine">Redmine</option><option value="jira">Jira</option></select><input id="task" aria-label="Ticket id" placeholder="Redmine # or Jira KEY-123" oninput="onTaskInput()" onkeydown="if(event.key=='Enter')ticketEnter(event)"></div>
+    <div class="row"><select id="env" aria-label="Environment" onchange="onEnvChange()"><option>staging</option><option>pre-prod</option><option>production</option><option value="local">local</option></select><button type="button" onclick="fetchTicket()">Fetch ticket</button></div>
+    <div id="sourceHint" class="mute"></div>
+    <div id="ticketCard" class="ticket" style="display:none"></div>
+    <select id="scope" onchange="if(fetchedTicket)showTicket(fetchedTicket)" aria-label="What to test" title="A feature can be tested with all its subtasks and related tickets, or on its own"><option value="all">Feature + subtasks and related tickets</option><option value="only">Only this ticket</option></select>
     <input id="caseIds" aria-label="Cases to run" placeholder="Cases (optional), e.g. TC1,TC2">
     <input id="casesFile" aria-label="Test cases file" title="Use the cases in this file instead of the ticket's Redmine Test Cases task. Runs only this ticket." placeholder="Cases file (optional), e.g. /path/test-cases.md">
     <label class="mute" style="display:flex;align-items:center;gap:6px;cursor:pointer"><input type="checkbox" id="headed"> Show browser</label>
@@ -238,7 +248,7 @@ async function baseFor(id){try{return (await api(`/api/runs/${id}/console`)).tex
 // runs/<run>/console.log (kept after a stop, pause or server restart).
 function showConsole(){const live=job&&(cur===null||cur===job.run_dir);const t=live?jobBase+jobOut:(savedCon[cur]||'');$('#consoleWrap').style.display=t?'':'none';const c=$('#console');if(c._t!==t){const stick=nearBottom(c);c.textContent=t;c._t=t;if(stick)c.scrollTop=c.scrollHeight}}
 document.querySelectorAll('.tab').forEach(t=>{t.insertAdjacentHTML('afterbegin',ic(t.dataset.i));t.onkeydown=e=>{if(e.key=='Enter'||e.key==' '){e.preventDefault();t.click()}}});document.querySelectorAll('.tab').forEach(t=>t.onclick=()=>{document.querySelectorAll('.tab,.pane').forEach(x=>x.classList.remove('on'));t.classList.add('on');document.querySelectorAll('.tab').forEach(x=>x.setAttribute('aria-selected',x===t));$('#'+t.dataset.p).classList.add('on')});
-async function api(p,b){const r=await fetch(p,b?{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(b)}:{});const j=await r.json();if(!r.ok)throw new Error(j.error||r.status);return j}
+async function api(p,b){const r=await fetch(p,b?{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(b)}:{});const j=await r.json();if(!r.ok){const er=new Error(j.error||r.status);er.connect=!!j.connect;throw er}return j}
 function pills(c){return Object.entries(c||{}).map(([k,v])=>`<span class="pill ${VC(k)}">${VI[VC(k)]?ic(VI[VC(k)]):''}${v} ${esc(k)}</span>`).join('')}
 let sel=new Set();
 function closeRunMenus(except){document.querySelectorAll('.racts.open').forEach(el=>{if(el!==except){el.classList.remove('open');const b=el.querySelector('.rmore');if(b){b.setAttribute('aria-expanded','false')}}})}
@@ -258,7 +268,50 @@ async function loadRuns(){try{const rs=await api('/api/runs');const ids=new Set(
  setHTML('#runs',(rs.length?bar:'')+rs.map(runCardHtml).join('')||'<div class="empty">No runs yet.</div>')}catch(e){}}
 function openRun(id){if(cur!==id){cur=id;showConsole();traceNext=0;blocks=[];openBlock=null;$('#events').innerHTML='';}loadRuns();refresh()}
 function headedOpt(){return!!($('#headed')&&$('#headed').checked)}
-async function start(dry){$('#startErr').textContent='';try{job=await api('/api/start',{task:$('#task').value,env:$('#env').value,cases:$("#caseIds").value,cases_file:$('#casesFile').value,dry_run:dry,subtasks:$('#scope').value!=='only',headed:headedOpt()});outLen=0;jobOut='';jobBase='';cur=null;$('#events').innerHTML='';$('#title').textContent='Starting #'+$('#task').value+'…';pollJob()}catch(e){$('#startErr').textContent=e.message}}
+const SRC_KEY='qa-agent.ticketSource';
+let sourceLocked=false,fetchedTicket=null,jiraHint=null;
+function guessSource(v){v=String(v||'').trim().replace(/^#/,'');if(/^[A-Za-z][A-Za-z0-9_]+-\d+$/.test(v))return'jira';if(/^\d+$/.test(v))return'redmine';return null}
+function onSourceChange(){sourceLocked=true;try{localStorage.setItem(SRC_KEY,$('#source').value)}catch(e){}fetchedTicket=null;hideTicket();renderSourceHint()}
+function onTaskInput(){const g=guessSource($('#task').value);if(g&&!sourceLocked){$('#source').value=g;try{localStorage.setItem(SRC_KEY,g)}catch(e){}}
+ if(!String($('#task').value||'').trim())sourceLocked=false;fetchedTicket=null;hideTicket();renderSourceHint()}
+function hideTicket(){const c=$('#ticketCard');if(c){c.style.display='none'}}
+function renderSourceHint(){const el=$('#sourceHint');if(!el)return;
+ const src=$('#source').value,id=String($('#task').value||'').trim(),g=guessSource(id);
+ let msg='';
+ if(g&&g!==src)msg=src==='jira'?'Jira keys look like PROJ-123. This value looks like a Redmine number.':'This looks like a Jira key. Switch the source to Jira, or enter a Redmine number.';
+ else if(src==='jira'){if(jiraHint&&jiraHint.connected)msg='Jira is connected'+(jiraHint.account?' as '+jiraHint.account:'')+(jiraHint.site?' · '+jiraHint.site:'')+'.';
+  else msg='Jira is not connected. <a href="#" onclick="openJiraSettings();return false">Connect Jira in Settings</a>. An API token in Settings also works.';}
+ el.innerHTML=msg}
+function openJiraSettings(){showSettings(true);setTimeout(()=>{const n=$('#sec_jira');if(n)n.scrollIntoView({block:'start'})},400)}
+async function loadJiraHint(){try{const o=await api('/api/jira/oauth/status');jiraHint=o;renderSourceHint()}catch(e){}}
+function initTicketSource(){let src='redmine';try{src=localStorage.getItem(SRC_KEY)||'redmine'}catch(e){}
+ if(src==='jira'||src==='redmine')$('#source').value=src;loadJiraHint();renderSourceHint()}
+function ticketEnter(e){if(e.key!=='Enter')return;e.preventDefault();const id=String($('#task').value||'').trim();if(!id)return;
+ if(fetchedTicket&&String(fetchedTicket.id)===(guessSource(id)==='redmine'?String(parseInt(id,10)):id.toUpperCase())&&fetchedTicket.source===$('#source').value)start(false);else fetchTicket()}
+async function fetchTicket(refresh){$('#startErr').textContent='';const task=$('#task').value,tracker=$('#source').value,card=$('#ticketCard');
+ if(refresh!==false){card.style.display='none';fetchedTicket=null;$('#sourceHint').textContent='Fetching the ticket and its related tickets…'}
+ try{const q=new URLSearchParams({task,tracker,env:$('#env').value});if(refresh!==false)q.set('refresh','1');const d=await api('/api/ticket?'+q.toString());fetchedTicket=d;showTicket(d);try{localStorage.setItem(SRC_KEY,tracker)}catch(e){}}
+ catch(e){card.style.display='none';fetchedTicket=null;const raw=e.message||String(e);let msg=esc(raw);if(e.connect||/settings|not connected|not set/i.test(raw))msg=msg+' <a href="#" onclick="openJiraSettings();return false">Open Settings</a>';$('#startErr').innerHTML=msg}
+ renderSourceHint()}
+function onEnvChange(){if(fetchedTicket)fetchTicket(false)}
+function ticketLine(t){return `#${esc(t.id)} ${esc(t.subject||'')}`}
+function showTicket(d){const comments=(d.comments||[]).map(c=>`<li>${esc(c)}</li>`).join('');
+ const atts=(d.attachments||[]).map(a=>esc(a.filename)+(a.filesize?` (${a.filesize} bytes)`:'')).join(', ');
+ const te=d.target_env||{named:[]},ck=d.env_check;
+ let env='';
+ if(te.named&&te.named.length)env=`<div class="envline">Ticket targets: <b>${esc(te.named.join(', '))}</b> · run on: <b>${esc($('#env').value)}</b></div>`;
+ else env=`<div class="envline">Ticket does not name an environment · run on: <b>${esc($('#env').value)}</b></div>`;
+ if(ck&&ck.severity!=='ok')env+=`<div class="envwarn ${esc(ck.severity)}" role="alert">${ck.severity==='block'?'Start will stop at the health check: ':'Check the environment: '}${esc(ck.text)}</div>`;
+ const tci=d.test_case_tickets||{};
+ const tcl=tci.read?`<span class="ok">Test Cases read:</span> ${(tci.ids||[]).map(i=>'#'+esc(i)).join(', ')}${(tci.linked||[]).length?' (linked to this ticket as a related ticket, not a subtask)':''}`:`<span class="no">${esc(tci.note||'No Test Cases ticket found')}</span>`;
+ const parent=d.parent?`<h4>Parent</h4><ul class="rel"><li><span class="via">parent</span><span>${ticketLine(d.parent)}</span></li></ul>`:'';
+ const rel=(d.related||[]).map(r=>`<li><span class="via">${esc(r.via)}</span><span>${ticketLine(r)}${r.test_cases?` · <span class="ok">${esc(r.test_cases.subject)}</span>`:''}</span></li>`).join('');
+ const only=$('#scope').value==='only';
+ const relBlock=rel?`<h4>Subtasks and related tickets${only?' (not tested: scope is Only this ticket)':' (tested together; their text feeds the plan)'}</h4><ul class="rel">${rel}</ul>`:'';
+ const age=d.age_s!=null?`<div class="mute" style="margin-top:8px">Fetched ${d.age_s}s ago. Start uses this copy for ${Math.round(d.ttl_s||0)}s, then fetches again.</div>`:'';
+ $('#ticketCard').style.display='';
+ setHTML('#ticketCard',`<h3>${esc(d.subject||'(no title)')}</h3><div class="meta">${esc((d.source||'')+' · '+d.id)}${d.project?' · '+esc(d.project):''}${d.status?' · '+esc(d.status):''}</div>${env}<div class="envline">${tcl}</div>${d.description?`<div class="body">${esc(d.description)}</div>`:''}${comments?`<h4>Comments</h4><ul>${comments}</ul>`:''}${atts?`<div class="atts">Attachments: ${atts}</div>`:''}${parent}${relBlock}${age}`)}
+async function start(dry){$('#startErr').textContent='';try{job=await api('/api/start',{task:$('#task').value,tracker:$('#source').value,env:$('#env').value,cases:$("#caseIds").value,cases_file:$('#casesFile').value,dry_run:dry,subtasks:$('#scope').value!=='only',headed:headedOpt()});outLen=0;jobOut='';jobBase='';cur=null;$('#events').innerHTML='';$('#title').textContent='Starting #'+$('#task').value+'…';pollJob()}catch(e){$('#startErr').textContent=e.message}}
 async function rerun(o){if(!cur)return;if(job&&job.running){alert('A run is still going; stop it or wait for it to finish.');return}
  const what=o.cases?'Rerun case '+o.cases+' with this plan?':o.failed?'Rerun the cases that did not pass?':$('#rerunAll').dataset.mode=='start'?'Start this task again (it stopped before planning)?':'Rerun all cases from the start with this plan?';if(!confirm(what))return;
  try{const b=o.failed?await baseFor(cur):'';job=await api('/api/start',{rerun:cur,...o,headed:headedOpt()});outLen=0;jobOut='';jobBase=b;cur=null;$('#events').innerHTML='';$('#title').textContent='Rerunning…';pollJob()}catch(e){alert(e.message||e)}}
@@ -558,6 +611,6 @@ function toggleSettings(){if(SET.open&&setDirty()&&!confirm('Discard your unsave
  window.start=function(){if(!leave())return;return s.apply(this,arguments)};
  $('#setBody').addEventListener('scroll',setActive);
  addEventListener('beforeunload',e=>{if(SET.open&&setDirty()){e.preventDefault();e.returnValue=''}});
- const t=location.hash.match(/settings/);if(t)setTimeout(()=>showSettings(true),350)})();
+ const t=location.hash.match(/settings/);if(t)setTimeout(()=>showSettings(true),350);initTicketSource()})();
 </script>
 </body></html>

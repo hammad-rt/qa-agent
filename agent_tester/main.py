@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import json
 import logging
 import os
 import sys
@@ -220,7 +221,8 @@ def with_cases_file(bundle, text: str, name: str, prefix: str = "Test Cases - ")
 def cmd_test(settings: Settings, task_id: int | str, case: str | None, env: str, dry_run: bool,
              retest_bug: int | None = None, email: bool = False, email_progress: bool = False,
              fresh_plan: bool = False, draft_run: str | None = None, subtasks: bool = True,
-             cases_file: Path | None = None, skip_preflight: bool = False, run_anyway: bool = False) -> int:
+             cases_file: Path | None = None, skip_preflight: bool = False, run_anyway: bool = False,
+             ticket_cache: Path | None = None) -> int:
     from . import gate
     from .agents.planner import plan_task
     from .plan_checks import autofix, check_plan
@@ -233,7 +235,17 @@ def cmd_test(settings: Settings, task_id: int | str, case: str | None, env: str,
     from .preflight.tracker import tracker_of
     kind = tracker_of(task_id)
     rm = Redmine(settings.redmine_url, settings.redmine_api_key) if kind == "redmine" else tracker_for(settings, task_id)
-    print(f"Fetching #{task_id} from {'Redmine' if kind == 'redmine' else 'Jira'}...")
+    snap = None
+    if ticket_cache:                       # the run screen already fetched this ticket: use that copy, not a second fetch
+        from .preflight.tracker import SnapshotClient, load_snapshot, snapshot_age
+        snap, why = load_snapshot(ticket_cache, kind, task_id)
+        if snap is None:
+            print(f"Not using the ticket copy {ticket_cache}: {why}. Fetching it again.")
+        else:
+            rm = SnapshotClient(snap, rm)
+            print(f"Using the ticket details the run screen showed ({snapshot_age(snap):.0f}s old), no second fetch.")
+    print(f"Fetching #{task_id} from {'Redmine' if kind == 'redmine' else 'Jira'}..." if snap is None
+          else f"Reading #{task_id} from {'Redmine' if kind == 'redmine' else 'Jira'} (shown copy)...")
     first = rm.issue(task_id)
     pack = _pack_or_onboard(settings, first["project"]["id"]) if kind == "redmine" else \
         find_pack(settings.packs_dir, [first["project"]["id"]])
@@ -286,6 +298,8 @@ def cmd_test(settings: Settings, task_id: int | str, case: str | None, env: str,
         draft = None                                  # drafted for another environment: plan again
     state, draft = _state_for_run(settings.runs_dir, task_id, draft, draft_src, draft_state, subtasks)
     state.data["env"] = env                       # known even if the run is stopped before planning
+    if snap is not None:
+        (state.dir / "ticket_snapshot.json").write_text(json.dumps(snap, ensure_ascii=False))   # what the cases came from
     state.data["mode"] = {"cases": parse_cases_early(case), "subtasks": bool(subtasks)}
     if cases_text is not None:
         (state.dir / "cases_file.md").write_text(cases_text)     # kept with the run, so a fresh plan can reuse it
@@ -1157,6 +1171,8 @@ def _main(argv=None) -> int:
     t.add_argument("--dry-run", action="store_true", help="plan and questions only")
     t.add_argument("--cases-file", type=Path, default=None,
                    help="Markdown/text file of test cases to use instead of the ticket's Redmine Test Cases task")
+    t.add_argument("--ticket-cache", type=Path, default=None,
+                   help="use the ticket copy in this snapshot file (written by the web run screen) instead of fetching it")
     t.add_argument("--fresh-plan", action="store_true", help="plan again even if a plan-only draft exists")
     t.add_argument("--from-draft", dest="draft_run", default=None, help="run folder of a plan-only run to execute")
     t.add_argument("--no-subtasks", dest="subtasks", action="store_false",
@@ -1256,7 +1272,8 @@ def _main(argv=None) -> int:
             a.env = env
         return cmd_test(settings, a.task_id, a.case, a.env, a.dry_run, a.retest_bug, a.email, a.email_progress,
                         fresh_plan=a.fresh_plan, draft_run=a.draft_run, subtasks=a.subtasks,
-                        cases_file=a.cases_file, skip_preflight=a.skip_preflight, run_anyway=a.run_anyway)
+                        cases_file=a.cases_file, skip_preflight=a.skip_preflight, run_anyway=a.run_anyway,
+                        ticket_cache=a.ticket_cache)
     if a.cmd == "rerun":
         return cmd_rerun(settings, a.task_id, a.cases, a.src_run, a.failed,
                          skip_preflight=a.skip_preflight, run_anyway=a.run_anyway)

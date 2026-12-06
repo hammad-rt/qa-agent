@@ -351,12 +351,20 @@ def playwright_toolset(run_dir: Path, app: str):
     including a site's own CDN files and payment pages (it is not a security boundary either). The sites a run
     may use are enforced in code instead: navigate is checked before it runs, and after every browser action
     the page address is checked; a new site needs the user's OK (TesterSession.after_tool)."""
-    from mcp import StdioServerParameters
     try:
         from google.adk.tools.mcp_tool.mcp_toolset import McpToolset as Toolset
     except ImportError:  # older ADK
         from google.adk.tools.mcp_tool.mcp_toolset import MCPToolset as Toolset
     from google.adk.tools.mcp_tool.mcp_session_manager import StdioConnectionParams
+
+    return Toolset(connection_params=StdioConnectionParams(
+        server_params=playwright_server_params(run_dir, app), timeout=60))
+
+
+def playwright_server_params(run_dir: Path, app: str):
+    """The Playwright MCP server command for this run and app (shared by the tester's toolset and the Start login
+    probe, so both use the same browser profile / saved session)."""
+    from mcp import StdioServerParameters
 
     out = run_dir / "shots"
     out.mkdir(parents=True, exist_ok=True)
@@ -376,8 +384,7 @@ def playwright_toolset(run_dir: Path, app: str):
         args = ["-y", "@playwright/mcp@latest", *([] if headed() else ["--headless"]),
                 "--user-data-dir", str(profile),
                 "--output-dir", str(out), "--viewport-size", "1366,900"]
-    return Toolset(connection_params=StdioConnectionParams(
-        server_params=StdioServerParameters(command="npx", args=args, env=browser_env()), timeout=60))
+    return StdioServerParameters(command="npx", args=args, env=browser_env())
 
 
 AUTO_SHOT_SETTLE = float(os.environ.get("AUTO_SHOT_SETTLE", "1.5"))
@@ -457,6 +464,7 @@ class TesterSession:
         self._sigs: dict[str, int] = {} # call signature -> repeats since the last new mark_step
         self.result = StepResult(case_id=self.case_id, app=app)
         self.finished = False
+        self.env_block = ""             # set when a helper found the environment down: the turn ends BLOCKED
         self.keep_emails = keep_emails
         self.last_snapshot = ""
         self.current_step: int | None = None
@@ -769,7 +777,17 @@ class TesterSession:
             ctx = HelperContext(pack=s.pack, env=s.env, app=s.app, case_id=s.case_id, state=s.state,
                                 policy=s.policy, shot_prefix=str(shots) + "/",
                                 ask=lambda prompt, secret=False: TesterSession.wait_for_user(s, prompt, secret))
+            if s.env_block:                       # an outage was already found this turn: don't hit the page again
+                return {"error": s.env_block, "error_kind": "environment",
+                        "next": "stop now: this is an environment problem, not a password. The case is BLOCKED."}
             out = await _run(info, browser, ctx, params)
+            if out.get("error_kind") == "environment":
+                # Code, not the model, ends the turn: BLOCKED with the reason, never another password prompt.
+                s.env_block = redact(str(out.get("error") or "environment problem"))
+                s.result.notes, s.result.stuck, s.finished = f"BLOCKED: {s.env_block}", True, True
+                s.state.log_action(case_id=s.case_id, app=s.app, tool="environment_block",
+                                   args={"helper": name}, plan_step=s.current_step, outcome="stop")
+                out["next"] = "stop now: this is an environment problem, not a password. The case is BLOCKED."
             for k, v in (out.get("values") or {}).items():
                 s.result.values[f"{name}.{k}"] = v
             for x in out.get("screenshots", []):

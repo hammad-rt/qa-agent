@@ -120,6 +120,8 @@ TESTER = """You are the tester for the {app_label} app ({base_url}) on {env}. Do
   needs_manual_login(reason) and stop. A person will log in once and the case is retried.
   Call needs_manual_login ONLY when you can see a CAPTCHA or robot check on the page. Wrong password,
   empty fields, or a login_form error are not CAPTCHA — do not ask for a person; finish stuck instead.
+- If login_form says the environment is down (error_kind "environment", e.g. the login backend cannot be
+  contacted), stop: it is not a password problem. Code ends the case as BLOCKED with that reason; never retry.
 - Take browser_snapshot only when you need the page; the page text is large and older reads are dropped from
   your history to save space.
 - If the app does not offer something a step needs (e.g. a currency, a payment method such as M-Pesa, a button that

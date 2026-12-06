@@ -1,0 +1,59 @@
+{
+  "id": "guidance_click_is_thrown_back",
+  "source": {
+    "note": "Synthetic: a note typed before a click sends the click back once, so the note is read first."
+  },
+  "app": "portal",
+  "case_id": "TC2",
+  "title": "Second case",
+  "area": "portal_shipping_only",
+  "expected": "Totals are unchanged.",
+  "steps": [
+    {
+      "n": 1,
+      "text": "Open the order",
+      "app": "portal"
+    },
+    {
+      "n": 2,
+      "text": "Read the totals",
+      "app": "portal"
+    }
+  ],
+  "pages": {
+    "home": "### Page\n- Page URL: https://portal.example.test/home\n- Page Title: Example Store | Home\n### Snapshot\n```yaml\n- generic [active] [ref=e1]:\n  - heading \"Home\" [ref=e2]\n```"
+  },
+  "events": [
+    {
+      "before_call": 0,
+      "guidance": {
+        "id": "g1",
+        "text": "use the admin account for CRM"
+      }
+    }
+  ],
+  "calls": [
+    {
+      "tool": "browser_click",
+      "args": {
+        "element": "Menu",
+        "ref": "e1"
+      }
+    },
+    {
+      "tool": "browser_snapshot",
+      "args": {},
+      "page": "home"
+    }
+  ],
+  "expect": {
+    "min_held": 1,
+    "max_held": 1,
+    "note_status": {
+      "g1": "delivered"
+    },
+    "notes_in_view": [
+      "use the admin account"
+    ]
+  }
+}

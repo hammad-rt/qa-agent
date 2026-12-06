@@ -94,18 +94,28 @@ class ScriptedModelUnit(unittest.TestCase):
         self.assertEqual(m.next_call()["tool"], "b")
         self.assertIsNone(m.next_call())
 
-    def test_final_status_maps_loop_stop_to_agent_incomplete(self):
-        # Current coordinator behaviour; the done-gate PR will change this.
-        sr = StepResult(case_id="TC3", app="portal", loop=True, limit_hit=True,
+    def test_final_status_maps_loop_stop_to_stuck_with_last_step(self):
+        # Code writes the status from state: a loop stop is STUCK at the last step reached, not AGENT INCOMPLETE.
+        sr = StepResult(case_id="TC3", app="portal", loop=True, limit_hit=True, steps_done=[1, 2],
                         notes="You keep re-reading the page without doing anything.")
         r = final_status(sr, expected="x")
-        self.assertEqual(r.verdict, "AGENT INCOMPLETE")
+        self.assertEqual(r.verdict, "NOT VERIFIED")
+        self.assertTrue(r.note.startswith("STUCK at step 2"), r.note)
         self.assertIn("repeating the same action", r.note)
+        self.assertEqual(final_status(StepResult(case_id="TC3", app="portal", limit_hit=True)).note[:20],
+                         "STUCK before step 1:")
+
+    def test_missing_control_is_blocked_with_the_reason(self):
+        sr = StepResult(case_id="TC3", app="portal", stuck=True, notes="no way on", missing_control="Remove button")
+        r = final_status(sr)
+        self.assertEqual(r.verdict, "BLOCKED")
+        self.assertIn("missing: Remove button", r.note)
 
     def test_final_status_uses_the_coordinator_mapping(self):
-        # Paused-for-redo and BLOCKED come from the coordinator helpers; a finished turn goes to the judge.
-        paused = StepResult(case_id="TC3", app="portal", stuck=True, notes="Paused for requested redo of TC3")
-        self.assertEqual(final_status(paused).verdict, "PARTIAL")
+        # BLOCKED and stuck turns come from the coordinator helpers; a finished turn goes to the judge. A turn paused
+        # for a requested redo is no verdict at all: the case queue parks it and continues it later.
+        paused = StepResult(case_id="TC3", app="portal", paused=True, notes="paused for a requested redo")
+        self.assertIsNone(final_status(paused))
         blocked = StepResult(case_id="TC3", app="portal", notes="BLOCKED: no remove control")
         r = final_status(blocked)
         self.assertEqual((r.verdict, r.note), ("BLOCKED", "portal: no remove control"))
@@ -126,26 +136,28 @@ class ScriptedModelUnit(unittest.TestCase):
             state = RunState(Path(d) / "run")
             got = coordinator._run_case(plan, case, state, {"portal": lambda app, brief, st: sr},
                                         judge=None, max_retries=0)
-        want = final_status(sr, expected=fix["expected"])
+        want = final_status(sr, expected=fix["expected"], case=case)
         self.assertEqual((got.verdict, got.note), (want.verdict, want.note))
 
 
 class Replay185929TC3(unittest.TestCase):
     """E2E stub: replay the scrubbed first TC3 attempt through a real TesterSession.
 
-    Expected outcome today: the idle-read guard explores after 8 snapshots, then
-    stops on the next 8 as AGENT INCOMPLETE. Later PRs will change that status
-    (done-gate: BLOCKED / STUCK with a reason). This test pins the current behaviour.
+    Expected outcome: the idle-read guard explores after 8 snapshots, then stops on
+    the next 8. Code writes the status from state: STUCK at the last step reached
+    (NOT VERIFIED with a "STUCK at step N" note), never AGENT INCOMPLETE.
     """
 
-    def test_idle_read_loop_stops_as_agent_incomplete(self):
+    def test_idle_read_loop_stops_as_stuck(self):
         with tempfile.TemporaryDirectory() as d:
             out = replay(load_fixture(FIXTURE), Path(d) / "run")
         sr, result = out.session.result, out.result
         self.assertTrue(sr.limit_hit, "loop guard should have set limit_hit")
         self.assertTrue(sr.loop, "idle-read stop should be marked as a loop")
-        self.assertEqual(result.verdict, "AGENT INCOMPLETE")
+        self.assertEqual(result.verdict, "NOT VERIFIED")
+        self.assertTrue(result.note.startswith("STUCK at step"), result.note)
         self.assertIn("repeating the same action without progress", result.note)
+        self.assertTrue(sr.snapshots and any("stopped" in n for n in sr.snapshots), "stop evidence kept")
         tools = [a.get("tool") for a in out.session.state.data.get("action_log") or []]
         self.assertIn("explore", tools)
         self.assertIn("loop_detected", tools)
@@ -161,7 +173,7 @@ class Replay185929TC3(unittest.TestCase):
     def test_replay_fixture_helper_matches_direct_replay(self):
         with tempfile.TemporaryDirectory() as d:
             out = replay_fixture(FIXTURE, Path(d) / "run")
-        self.assertEqual(out.result.verdict, "AGENT INCOMPLETE")
+        self.assertEqual(out.result.verdict, "NOT VERIFIED")
         self.assertTrue(out.session.result.loop)
 
 

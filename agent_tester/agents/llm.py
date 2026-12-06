@@ -16,6 +16,13 @@ class LLMOutputError(RuntimeError):
     """The model kept returning output that could not be parsed or validated."""
 
 
+def _int(v, default: int) -> int:
+    try:
+        return max(0, int(str(v).strip()))
+    except (TypeError, ValueError):
+        return default
+
+
 def model(settings: Settings, json_mode: bool = False, max_tokens: int | None = None, job: str = "tester"):
     """json_mode asks the server for a syntactically valid JSON object (vLLM supports it). LLM_JSON_MODE=0 turns it off."""
     from google.adk.models.lite_llm import LiteLlm
@@ -23,20 +30,57 @@ def model(settings: Settings, json_mode: bool = False, max_tokens: int | None = 
     extra = {"max_tokens": max_tokens or int(get("LLM_MAX_TOKENS", "8192"))}   # the server's default is only 512
     if json_mode and get("LLM_JSON_MODE", "1") != "0":
         extra["response_format"] = {"type": "json_object"}
+    nr = _int(get("LLM_NUM_RETRIES", "2"), 2)      # LiteLLM -> OpenAI client retries (connection, 429, 5xx) for short blips
+    if nr > 0:
+        extra["num_retries"] = nr
     from ..redact import effective_api_key
     base, name, key = job_model(settings, job)
     # Placeholder keys (none/null/empty) become a dummy — vLLM often needs no real key.
     return LiteLlm(model=f"openai/{name}", api_base=base, api_key=effective_api_key(key), **extra)
 
 
+def llm_call_cap(requested: int | None = None) -> int:
+    """Model calls one run_agent invocation may make (ADK RunConfig.max_llm_calls). ADK_MAX_LLM_CALLS (a positive
+    number) overrides everything, since an explicit RunConfig value would otherwise hide it; then the caller's cap,
+    then 500. Always a positive number so the limit is enforced."""
+    import os
+    for v in (os.environ.get("ADK_MAX_LLM_CALLS"), requested):
+        try:
+            if v is not None and int(v) > 0:
+                return int(v)
+        except (TypeError, ValueError):
+            continue
+    return 500
+
+
+def llm_limit_in(e: BaseException) -> bool:
+    """True when ADK's LlmCallsLimitExceededError is anywhere in the exception chain (anyio may wrap it)."""
+    try:
+        from google.adk.agents.invocation_context import LlmCallsLimitExceededError as L
+    except ImportError:  # pragma: no cover
+        return False
+    seen, stack = set(), [e]
+    while stack:
+        x = stack.pop()
+        if x is None or id(x) in seen:
+            continue
+        seen.add(id(x))
+        if isinstance(x, L):
+            return True
+        stack += [x.__cause__, x.__context__, *getattr(x, "exceptions", ())]
+    return False
+
+
 async def run_agent(agent, prompt: str, settings: Settings, state: dict | None = None, app_name: str = "qa-agent",
-                    trace_path=None, retry: bool = False, follow_up=None, max_follow_ups: int = 2) -> str:
+                    trace_path=None, retry: bool = False, follow_up=None, max_follow_ups: int = 2,
+                    max_llm_calls: int | None = None) -> str:
     """Run one agent to completion and return its final text. retry=True only for agents without side
     effects (planner, reviewer, judge); testers are never replayed automatically."""
     if retry:
         from ..reliability import with_retries
         return await with_retries(lambda: run_agent(agent, prompt, settings, state, app_name, trace_path, False))
     global _sem
+    from google.adk.agents.run_config import RunConfig
     from google.adk.runners import Runner
     from google.adk.sessions import InMemorySessionService
     from google.genai import types
@@ -48,11 +92,13 @@ async def run_agent(agent, prompt: str, settings: Settings, state: dict | None =
     await svc.create_session(app_name=app_name, user_id="qa", session_id=sid, state=state or {})
     runner = Runner(agent=agent, app_name=app_name, session_service=svc)
     final = ""
+    cfg = RunConfig(max_llm_calls=llm_call_cap(max_llm_calls))     # always explicit, never ADK's silent default
     msg, left = prompt, max_follow_ups
     async with _sem:
         while msg:
             async for ev in runner.run_async(user_id="qa", session_id=sid,
-                                             new_message=types.Content(role="user", parts=[types.Part(text=msg)])):
+                                             new_message=types.Content(role="user", parts=[types.Part(text=msg)]),
+                                             run_config=cfg):
                 if trace_path:
                     _trace(trace_path, ev)
                 if ev.content and ev.content.parts:
@@ -148,6 +194,10 @@ def _trace(path, ev) -> None:
         rec["calls"] = calls
     if resps:
         rec["responses"] = resps
+    from ..usage_log import usage_of
+    u = usage_of(ev)
+    if u:
+        rec["usage"] = u
     if text:
         rec["text"] = text if len(text) <= 8000 else text[:8000] + " …[cut: over 8000 characters]"
     line = scrub_secrets(redact(json.dumps(rec, default=str)))

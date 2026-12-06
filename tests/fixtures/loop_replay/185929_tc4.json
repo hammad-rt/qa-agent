@@ -1,0 +1,215 @@
+{
+ "id": "185929_tc4",
+ "source": {
+  "run_id": "185929",
+  "case_id": "TC4",
+  "attempt": 1,
+  "note": "Scrubbed: CRM editor login fails on an auth-backend outage text; the tester keeps retrying the login and re-reading the page. Placeholders only."
+ },
+ "app": "crm",
+ "app_urls": {
+  "crm": "https://crm.example.test"
+ },
+ "case_id": "TC4",
+ "title": "Editor changes a record in the CRM",
+ "area": "crm_orders",
+ "expected": "The record is saved.",
+ "steps": [
+  {
+   "n": 1,
+   "text": "Log in to CRM as editor",
+   "app": "crm"
+  },
+  {
+   "n": 2,
+   "text": "Open the record and save a change",
+   "app": "crm"
+  }
+ ],
+ "pages": {
+  "login": "### Page\n- Page URL: https://crm.example.test/index.php?action=Login&module=Users\n- Page Title: Example CRM | Login\n### Snapshot\n```yaml\n- generic [active] [ref=e1]:\n  - heading \"Login\" [level=1] [ref=e5]\n  - alert [ref=e9]: Can't contact LDAP server\n  - textbox \"User Name\" [ref=e12]\n  - textbox \"Password\" [ref=e14]\n  - button \"Log In\" [ref=e16] [cursor=pointer]\n```\n"
+ },
+ "calls": [
+  {
+   "tool": "browser_navigate",
+   "args": {
+    "url": "https://crm.example.test/index.php?action=Login&module=Users"
+   },
+   "page": "login"
+  },
+  {
+   "tool": "run_helper",
+   "args": {
+    "name": "login_form",
+    "params": "{\"account\": \"editor\"}"
+   },
+   "observation": "error: login rejected: the page says: Can't contact LDAP server"
+  },
+  {
+   "tool": "browser_snapshot",
+   "args": {},
+   "page": "login"
+  },
+  {
+   "tool": "run_helper",
+   "args": {
+    "name": "login_form",
+    "params": "{\"account\": \"editor\"}"
+   },
+   "observation": "error: login rejected: the page says: Can't contact LDAP server"
+  },
+  {
+   "tool": "browser_snapshot",
+   "args": {},
+   "page": "login"
+  },
+  {
+   "tool": "run_helper",
+   "args": {
+    "name": "login_form",
+    "params": "{\"account\": \"editor\"}"
+   },
+   "observation": "error: login rejected: the page says: Can't contact LDAP server"
+  },
+  {
+   "tool": "browser_snapshot",
+   "args": {},
+   "page": "login"
+  },
+  {
+   "tool": "run_helper",
+   "args": {
+    "name": "login_form",
+    "params": "{\"account\": \"editor\"}"
+   },
+   "observation": "error: login rejected: the page says: Can't contact LDAP server"
+  },
+  {
+   "tool": "run_helper",
+   "args": {
+    "name": "login_form",
+    "params": "{\"account\": \"editor\"}"
+   },
+   "observation": "error: login rejected: the page says: Can't contact LDAP server"
+  },
+  {
+   "tool": "run_helper",
+   "args": {
+    "name": "login_form",
+    "params": "{\"account\": \"editor\"}"
+   },
+   "observation": "error: login rejected: the page says: Can't contact LDAP server"
+  },
+  {
+   "tool": "run_helper",
+   "args": {
+    "name": "login_form",
+    "params": "{\"account\": \"editor\"}"
+   },
+   "observation": "error: login rejected: the page says: Can't contact LDAP server"
+  },
+  {
+   "tool": "run_helper",
+   "args": {
+    "name": "login_form",
+    "params": "{\"account\": \"editor\"}"
+   },
+   "observation": "error: login rejected: the page says: Can't contact LDAP server"
+  },
+  {
+   "tool": "run_helper",
+   "args": {
+    "name": "login_form",
+    "params": "{\"account\": \"editor\"}"
+   },
+   "observation": "error: login rejected: the page says: Can't contact LDAP server"
+  },
+  {
+   "tool": "run_helper",
+   "args": {
+    "name": "login_form",
+    "params": "{\"account\": \"editor\"}"
+   },
+   "observation": "error: login rejected: the page says: Can't contact LDAP server"
+  },
+  {
+   "tool": "browser_snapshot",
+   "args": {},
+   "page": "login"
+  },
+  {
+   "tool": "run_helper",
+   "args": {
+    "name": "login_form",
+    "params": "{\"account\": \"editor\"}"
+   },
+   "observation": "error: login rejected: the page says: Can't contact LDAP server"
+  },
+  {
+   "tool": "browser_snapshot",
+   "args": {},
+   "page": "login"
+  },
+  {
+   "tool": "run_helper",
+   "args": {
+    "name": "login_form",
+    "params": "{\"account\": \"editor\"}"
+   },
+   "observation": "error: login rejected: the page says: Can't contact LDAP server"
+  },
+  {
+   "tool": "browser_snapshot",
+   "args": {},
+   "page": "login"
+  },
+  {
+   "tool": "run_helper",
+   "args": {
+    "name": "login_form",
+    "params": "{\"account\": \"editor\"}"
+   },
+   "observation": "error: login rejected: the page says: Can't contact LDAP server"
+  },
+  {
+   "tool": "browser_snapshot",
+   "args": {},
+   "page": "login"
+  },
+  {
+   "tool": "run_helper",
+   "args": {
+    "name": "login_form",
+    "params": "{\"account\": \"editor\"}"
+   },
+   "observation": "error: login rejected: the page says: Can't contact LDAP server"
+  },
+  {
+   "tool": "browser_snapshot",
+   "args": {},
+   "page": "login"
+  },
+  {
+   "tool": "run_helper",
+   "args": {
+    "name": "login_form",
+    "params": "{\"account\": \"editor\"}"
+   },
+   "observation": "error: login rejected: the page says: Can't contact LDAP server"
+  },
+  {
+   "tool": "browser_snapshot",
+   "args": {},
+   "page": "login"
+  }
+ ],
+ "expect": {
+  "verdict": "NOT VERIFIED",
+  "note_contains": "STUCK before step 1",
+  "unperformed_steps": [
+   1,
+   2
+  ],
+  "gate_pass_becomes": "NOT VERIFIED"
+ }
+}

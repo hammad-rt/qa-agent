@@ -6,8 +6,9 @@ Testers and the judge are injected callables so this file has no LLM dependency:
 """
 from __future__ import annotations
 
-from .reliability import is_retryable, wait_for_model
+from .reliability import is_retryable
 
+import logging
 import re
 from datetime import date
 
@@ -17,8 +18,32 @@ from .models import CaseResult, PlannedCase, StepResult, TestPlan
 from .plan_checks import execution_order
 from .run_state import RunState
 
+log = logging.getLogger(__name__)
+
 Tester = Callable[[str, dict, RunState], StepResult]
 Judge = Callable[[dict, list, list, RunState], CaseResult]
+
+
+def model_outage_pause(state, label: str) -> None:
+    """The model server dropped: wait for it (LLM_OUTAGE_WAIT, default 300 s) with a visible paused state and a
+    heartbeat in the checkpoints. Returns when it answers; if it stays down the run is paused (resumable) and
+    RunPaused is raised, instead of the case being marked AGENT INCOMPLETE."""
+    import os
+    budget = int(float(os.environ.get("LLM_OUTAGE_WAIT", "300") or 0))
+    state.checkpoint(f"paused: model server unreachable ({label}); waiting up to {budget}s for it", status="paused")
+    last = [0.0]
+
+    def tick(waited, _max):
+        if waited - last[0] >= 60:                # one line a minute, not one per probe
+            last[0] = waited
+            state.checkpoint(f"paused: model server still unreachable after {int(waited)}s ({label})")
+
+    from . import reliability
+    if reliability.wait_for_model(on_tick=tick):
+        state.checkpoint(f"model server is back ({label}); continuing", status="running")
+        return
+    state.checkpoint(f"paused: model server stayed unreachable ({label}); resume the run when it is back", status="paused")
+    raise RunPaused(f"the model server stayed unreachable for {budget}s ({label})")
 
 
 class RunPaused(RuntimeError):
@@ -117,7 +142,11 @@ def ensure_discovery(plan, case, app: str, state, testers: dict, memory) -> dict
     if key in store:
         return store[key]
     from . import learned
-    pack_routes = learned.read(state.data.get("pack_root"), case.area, app, case.title or "")
+    skipped: list[str] = []
+    pack_routes = learned.read(state.data.get("pack_root"), case.area, app, case.title or "",
+                               steps=[st.text for st in case.steps], skipped=skipped)
+    if skipped:
+        state.checkpoint(f"lesson skipped: steps no longer match ({len(skipped)} line(s) for {key})")
     recipes = pack_routes + recipes_covering(memory, case.area, app)
     if memory is None and not recipes:
         entry = {"source": "no_memory", "recipes": [], "notes": ""}
@@ -207,10 +236,15 @@ def _has_admin_deeplink(texts) -> bool:
     return any(_ADMIN_DEEPLINK in (t or "") for t in texts)
 
 
-def inject_discovery(brief: dict, entry: dict) -> dict:
+def inject_discovery(brief: dict, entry: dict, tried: list[str] | None = None) -> dict:
+    """`tried`: what earlier turns of THIS case in THIS run hit (state only, never the pack); it goes into the
+    notes, not into recipes, so it can neither look like a route nor switch discovery off."""
     brief = dict(brief)
     recipes = list(entry.get("recipes") or [])
     notes = entry.get("notes") or ""
+    if tried:
+        notes = (notes + "\n" if notes else "") + "Already tried in this run (do not repeat; pick another way):\n" \
+            + "\n".join(f"- {t}" for t in tried[-3:])
     brief["recipes"] = recipes
     brief["discovery_notes"] = notes
     # Soft-sanitize: keep recipe text intact for memory diffs; warn this run's brief only.
@@ -295,77 +329,140 @@ def _run_plan(plan: TestPlan, state: RunState, testers: dict[str, Tester], judge
              manual_login_apps: list[str] | None = None, memory=None,
              data_prep: list[dict] | None = None) -> dict[str, CaseResult]:
     state.checkpoint("run started", status="running")
+    if memory is not None:
+        from .lessons import provenance
+        memory.context = provenance(state)
     read_snapshot(plan, state, testers, "baseline")
     by_id = {c.id: c for c in plan.cases}
-    from .guidance_redo import apply_redo, report_undelivered
-    queue = list(execution_order(plan))
-    i = 0
+    from . import case_queue as CQ
+    from .guidance_redo import report_undelivered
+    CQ.ensure(state, plan)
     while True:
-        redone = apply_redo(state, plan)
-        if redone:
-            # Insert the redone cases next, dropping later duplicates of the same ids.
-            rest = [c for c in queue[i:] if c not in redone]
-            queue = queue[:i] + list(redone) + rest
-            continue
-        if i >= len(queue):
+        CQ.absorb(state, plan)                            # web requests and "redo TC3" notes become queue entries
+        entry = CQ.next_entry(state)
+        if entry is None:
             break
-        cid = queue[i]
-        i += 1
-        if state.result(cid):
-            continue                                  # resume: already done
+        cid = entry["case_id"]
         case = by_id[cid]
+        CQ.start(state, entry)
         from .agents.llm import TRACE_CASE
         from .data_prep import ensure_data, after_case
         tok = TRACE_CASE.set(cid)
         try:
-            result = None if case.skip_reason else ensure_data(plan, case, state, testers, data_prep or [])
+            resumed = bool(entry.get("paused"))
+            result = None if (case.skip_reason or resumed) else ensure_data(plan, case, state, testers, data_prep or [])
             if result is None:
                 result = _run_case(plan, case, state, testers, judge, max_retries, manual_login,
-                                   manual_login_apps, memory=memory)
-                after_case(case, state, data_prep or [], result)
+                                   manual_login_apps, memory=memory, entry=entry)
+                if not isinstance(result, CQ.CasePaused):
+                    after_case(case, state, data_prep or [], result)
+        except BaseException:                             # crash, Ctrl-C or RunPaused: the entry goes back in the queue
+            CQ.requeue_running(state)
+            raise
         finally:
             TRACE_CASE.reset(tok)
+        if isinstance(result, CQ.CasePaused):
+            CQ.pause(state, entry, result)                # parked at a step boundary: no verdict, not skipped
+            continue
+        _mark_reproduced(state, result)
         state.set_result(result)
+        CQ.finish(state, entry, result)
         if on_case_done:
             on_case_done(result)
     report_undelivered(state, plan)
     read_snapshot(plan, state, testers, "final")
-    state.checkpoint("run finished", status="finished")
+    if CQ.all_ended(state):
+        state.checkpoint("run finished", status="finished")
+    else:                                                 # never "finished" while a case is queued or paused
+        state.checkpoint("run stopped with cases still queued or paused; resume continues them", status="paused")
     return {cid: state.result(cid) for cid in execution_order(plan)}
+
+
+def _mark_reproduced(state, result: CaseResult) -> None:
+    """A FAIL that an earlier attempt of the same case in this run also produced (same words in `actual`)."""
+    if result.verdict != "FAIL":
+        return
+    from .lessons import key_words, overlap
+    for old in (state.data.get("previous_attempts") or {}).get(result.case_id, []):
+        if old.get("verdict") == "FAIL" and overlap(key_words(old.get("actual")), key_words(result.actual)) >= 0.5:
+            result.reproduced = True
+            return
 
 
 def blocked_turn_result(case_id: str, expected: str, app: str, sr: StepResult,
                         results: list[StepResult]) -> CaseResult | None:
-    """A tester turn whose notes start "BLOCKED:" ends the case as BLOCKED. ``results`` already holds ``sr``.
+    """A tester turn that reports a missing control or data (finish(missing_control=...) or notes starting
+    "BLOCKED:") ends the case as BLOCKED with that reason. ``results`` already holds ``sr``.
     Shared with evals/loop_replay so the replay harness asserts the real mapping, not a copy."""
-    if not (sr.notes or "").strip().upper().startswith("BLOCKED:"):
+    notes = (sr.notes or "").strip()
+    missing = (getattr(sr, "missing_control", "") or "").strip()
+    if not (notes.upper().startswith("BLOCKED:") or missing):
         return None
+    reason = notes[8:].strip() if notes.upper().startswith("BLOCKED:") else notes
+    if missing and missing.lower() not in reason.lower():
+        reason = f"{reason} (missing: {missing})".strip() if reason else f"missing: {missing}"
     return CaseResult(case_id=case_id, verdict="BLOCKED", expected=expected,
                       values={k: v for r in results for k, v in r.values.items()},
                       evidence=[s for r in results for s in r.screenshots],
-                      note=f"{app}: {sr.notes.strip()[8:].strip()}")
+                      note=f"{app}: {reason}")
+
+
+def last_step_reached(results: list[StepResult]) -> int | None:
+    done = [n for r in results for n in (r.steps_done or [])]
+    return max(done) if done else None
 
 
 def stopped_turn_result(case_id: str, expected: str, app: str, sr: StepResult,
-                        results: list[StepResult]) -> tuple[CaseResult, str] | None:
+                        results: list[StepResult], case: PlannedCase | None = None) -> tuple[CaseResult, str] | None:
     """Map a stuck or limit-hit tester turn to its case result, or None when the turn ended normally
-    (then the judge decides). Returns (result, why); ``why`` is empty when nothing should be learned
-    (a pause for a requested redo). Shared with evals/loop_replay."""
-    if not (sr.stuck or sr.limit_hit):
+    (then the judge decides). Code writes the status from state, not the judge: STUCK (reported as NOT VERIFIED
+    with a "STUCK at step N" note) naming the last step reached. BLOCKED comes from blocked_turn_result first.
+    AGENT INCOMPLETE is kept for real crashes. A paused turn (a requested redo) has no result here: the case queue
+    keeps it as paused, never as a verdict. Returns (result, why); ``why`` is empty when nothing should be
+    learned. Shared with evals/loop_replay."""
+    if getattr(sr, "paused", False) or not (sr.stuck or sr.limit_hit):
         return None
     values = {k: v for r in results for k, v in r.values.items()}
     evidence = [s for r in results for s in r.screenshots]
-    if "paused for requested redo" in (sr.notes or "").lower():
-        return CaseResult(case_id=case_id, verdict="PARTIAL", expected=expected, values=values,
-                          evidence=evidence, note=(sr.notes or "").strip()), ""
     why = ("kept repeating the same action without progress" if getattr(sr, "loop", False)
            else "hit the step/time limit" if sr.limit_hit else "got stuck")
-    return CaseResult(case_id=case_id, verdict="AGENT INCOMPLETE", expected=expected, values=values,
-                      evidence=evidence, note=f"tester on {app} {why}: {sr.notes}".strip()), why
+    n = last_step_reached(results)
+    text = ""
+    if n is not None and case is not None and 0 < n <= len(case.steps):
+        text = f" ({case.steps[n - 1].text[:80]})"
+    where = f"at step {n}{text}" if n is not None else "before step 1"
+    return CaseResult(case_id=case_id, verdict="NOT VERIFIED", expected=expected, values=values,
+                      evidence=evidence,
+                      note=f"STUCK {where}: tester on {app} {why}: {sr.notes}".strip()), why
+
+
+def required_steps(case: PlannedCase) -> list[int]:
+    """1-based plan steps a tester turn has to perform (steps for no app or Redmine are not browser work)."""
+    return [i + 1 for app, steps in app_turns(case) if app not in ("none", "redmine") for i in steps]
+
+
+def _stop_comment(judge, plan, case, state, results, why: str, note: str) -> str:
+    """Best-effort one-paragraph reading of the evidence for a stopped case. The status stays the code's; a judge
+    failure or odd output never changes it (QA_STUCK_TO_JUDGE=0 turns this off)."""
+    import os
+    if judge is None or os.environ.get("QA_STUCK_TO_JUDGE", "1") == "0":
+        return ""
+    try:
+        fb = brief_for(plan, case, list(range(len(case.steps))), state)
+        fb["stop_reason"] = note[:600]
+        fb["required_steps"] = required_steps(case)
+        r = judge(fb, state.actions_for(case.id), results, state)
+        return (r.actual or r.note or "").strip()[:600]
+    except Exception as e:  # noqa: BLE001
+        log.warning("%s: judge comment on a stopped case failed: %s", case.id, e)
+        return ""
 
 
 def _run_case(plan, case, state, testers, judge, max_retries, manual_login=None,
-              manual_login_apps=None, memory=None) -> CaseResult:
+              manual_login_apps=None, memory=None, entry=None):
+    """One attempt of a case. Returns its CaseResult, or a case_queue.CasePaused when a "now" redo parked it at a
+    step boundary (it continues later from the steps it finished)."""
+    from . import case_queue as CQ
     if case.skip_reason:
         return CaseResult(case_id=case.id, verdict="SKIPPED", expected=case.expected, note=case.skip_reason)
     for dep in case.depends_on:
@@ -389,18 +486,35 @@ def _run_case(plan, case, state, testers, judge, max_retries, manual_login=None,
         if why:
             return CaseResult(case_id=case.id, verdict="SKIPPED", expected=case.expected, note=why)
     results: list[StepResult] = []
-    for app, steps in app_turns(case):
+    entry = entry or {}
+    override = entry.get("account") or None           # another account for this one attempt; never learned or saved
+    resume = entry.get("paused") or None              # a case parked by a "now" redo continues from its steps
+    if resume:
+        results = [StepResult.model_validate(r) for r in resume["results"]]
+    turn_marks: list[tuple[str, list[int], int, int]] = []     # (app, step idx, log start, log end) per tester turn
+    if not resume:                                    # notes of an earlier, unfinished attempt never reach a later PASS
+        (state.data.get("pending_behaviour") or {}).pop(case.id, None)
+    case_mark = len(state.data["action_log"])                   # where this case's actions start
+    for turn_i, (app, steps) in enumerate(app_turns(case)):
+        if resume and turn_i < resume["turn"]:
+            continue                                  # finished before the pause
         if app in ("none", "redmine"):
             continue
         tester = testers.get(app)
         if tester is None:
             return CaseResult(case_id=case.id, verdict="BLOCKED", expected=case.expected, note=f"no tester for app '{app}'")
         disco = ensure_discovery(plan, case, app, state, testers, memory)
-        brief = inject_discovery(brief_for(plan, case, steps, state), disco)
-        extra = (state.data.get("case_guidance") or {}).pop(case.id, None)
+        brief = inject_discovery(brief_for(plan, case, steps, state), disco,
+                                 tried=(state.data.get("already_tried") or {}).get(case.id))
+        extra = entry.get("guidance")                 # notes that came with this redo, kept for the attempt
         if extra:
             brief["redo_guidance"] = list(extra)
-            state.save()
+        if override and override.get("app") == app:
+            brief["account_override"] = override["account"]
+        before = None
+        if resume and turn_i == resume["turn"]:
+            before = StepResult.model_validate(resume["partial"])
+            brief["continue_from"] = {"steps_done": sorted(before.steps_done), "notes": before.notes}
         attempt = outages = 0
         while True:
             log_mark = len(state.data["action_log"])
@@ -416,9 +530,24 @@ def _run_case(plan, case, state, testers, judge, max_retries, manual_login=None,
                 if outage:                            # model server dropped: wait for it, then replay this turn
                     outages += 1
                     attempt -= 1
-                    state.checkpoint(f"{case.id} ({app}): model server unreachable, waiting for it to come back")
-                    if wait_for_model():
-                        continue
+                    from . import guidance as _G
+                    _G.note_waiting(state, "the model server (your note is read at the first call after it returns)")
+                    try:
+                        model_outage_pause(state, f"{case.id} ({app})")
+                    except RunPaused:
+                        earlier = [a for a in state.data["action_log"][case_mark:log_mark]
+                                   if a.get("case_id") == case.id and a.get("approval") in ("approved", "pre_approved")]
+                        if not earlier:
+                            raise                     # nothing changed yet: resume replays the case safely
+                        # an earlier turn of this case changed data: a resume would repeat it, so keep the evidence
+                        return CaseResult(case_id=case.id, verdict="AGENT INCOMPLETE", expected=case.expected,
+                                          values={k: v for r in results for k, v in r.values.items()},
+                                          evidence=[s for r in results for s in r.screenshots],
+                                          note=f"the model server stayed unreachable during {app}; an earlier step "
+                                               "already changed data, so the case was not replayed: check the record")
+                    finally:
+                        _G.note_waiting(state, None)
+                    continue
                 if changed or attempt > max_retries:  # never replay a turn that changed data; mark the case and go on
                     state.checkpoint(f"{case.id} ({app}) failed: {type(e).__name__}: {e}")
                     return CaseResult(case_id=case.id, verdict="AGENT INCOMPLETE", expected=case.expected,
@@ -427,6 +556,13 @@ def _run_case(plan, case, state, testers, judge, max_retries, manual_login=None,
                                       note=f"tester on {app} crashed: {type(e).__name__}: {str(e)[:200]}"
                                            + ("; it had already changed data, check the record" if changed else ""))
         sr = _maybe_continue(app, brief, sr, state, tester, log_mark)
+        if before is not None:                        # merge with what the paused turn had already done
+            sr.steps_done = sorted(set(before.steps_done) | set(sr.steps_done))
+            sr.values = {**before.values, **sr.values}
+            sr.screenshots = before.screenshots + [x for x in sr.screenshots if x not in before.screenshots]
+            sr.snapshots = before.snapshots + [x for x in sr.snapshots if x not in before.snapshots]
+        if getattr(sr, "paused", False):              # not a verdict: the case goes back into the queue
+            return CQ.CasePaused(turn=turn_i, partial=sr, results=list(results))
         if sr.needs_login:
             done = state.data.setdefault("manual_logins", {})
             retries = state.data.setdefault("manual_login_retries", {})
@@ -461,21 +597,26 @@ def _run_case(plan, case, state, testers, judge, max_retries, manual_login=None,
                                   evidence=[s for r in results for s in r.screenshots],
                                   note=f"login on {app} needs a person (CAPTCHA or robot check): {sr.needs_login}")
         results.append(sr)
-        if sr.steps_done and not (sr.stuck or sr.limit_hit or sr.needs_login):
-            _learn_route(case, app, state, log_mark)
+        turn_marks.append((app, steps, log_mark, len(state.data["action_log"])))
         result = blocked_turn_result(case.id, case.expected, app, sr, results)
         if result is not None:
-            _learn_failure(case, app, state, log_mark, "blocked", sr.notes or "")
+            if not override:
+                _learn_failure(case, app, state, log_mark, "blocked", sr.notes or "")
             return result
         for k, v in sr.values.items():
             state.values.setdefault(k, {"value": v, "source": f"{case.id}/{app}"})
-        stopped = stopped_turn_result(case.id, case.expected, app, sr, results)
+        stopped = stopped_turn_result(case.id, case.expected, app, sr, results, case)
         if stopped is not None:
             result, why = stopped
-            if why:
+            if why and not override:
                 _learn_failure(case, app, state, log_mark, why, sr.notes or "")
+            if why:
+                comment = _stop_comment(judge, plan, case, state, results, why, result.note or "")
+                if comment:
+                    result.actual = comment
             return result
     full_brief = brief_for(plan, case, list(range(len(case.steps))), state)
+    full_brief["required_steps"] = required_steps(case)
     try:
         for left in range(2, -1, -1):
             try:
@@ -483,70 +624,106 @@ def _run_case(plan, case, state, testers, judge, max_retries, manual_login=None,
                 break
             except Exception as e:                # noqa: BLE001
                 if left and is_retryable(e):      # model server dropped: wait for it and ask the judge again
-                    state.checkpoint(f"{case.id}: judge lost the model server, waiting for it to come back")
-                    if wait_for_model():
-                        continue
+                    from . import guidance as _G
+                    _G.note_waiting(state, "the model server (your note is read at the first call after it returns)")
+                    try:
+                        model_outage_pause(state, f"{case.id}: judge")
+                    except RunPaused as rp:       # the testing is done: keep its evidence, don't replay it on resume
+                        return CaseResult(case_id=case.id, verdict="AGENT INCOMPLETE", expected=case.expected,
+                                          values={k: v for r in results for k, v in r.values.items()},
+                                          evidence=[s for r in results for s in r.screenshots],
+                                          note=f"not judged: {rp}. The steps ran and their evidence is kept; "
+                                               "rerun this case to get a verdict")
+                    finally:
+                        _G.note_waiting(state, None)
+                    continue
                 raise
+    except RunPaused:
+        raise
     except Exception as e:                        # noqa: BLE001  judge output unusable; keep the run going
         return CaseResult(case_id=case.id, verdict="AGENT INCOMPLETE", expected=case.expected,
                           values={k: v for r in results for k, v in r.values.items()},
                           evidence=[s for r in results for s in r.screenshots],
                           note=f"the judge could not decide: {type(e).__name__}: {str(e)[:300]}")
-    if memory is not None and result.verdict in ("PASS", "PARTIAL"):
-        _propose_success_recipe(memory, case, state)
-    _learn_outcome(case, result, state)
+    if override:                                      # one attempt on another account: nothing from it is learned
+        (state.data.get("pending_behaviour") or {}).pop(case.id, None)
+        result.note = (result.note + " " if result.note else "") + f"(this attempt ran as {override['account']} on {override['app']})"
+    else:
+        if memory is not None and result.verdict in ("PASS", "PARTIAL"):
+            _propose_success_recipe(memory, case, state)
+        _learn_pass(case, result, state, turn_marks)
+        _learn_outcome(case, result, state)
     return result
 
 
-def _learn_route(case, app, state, log_mark) -> None:
-    """Fixed code writes the route this tester used into the pack's learned.md and this run's discovery entry."""
-    from . import learned
+import logging
+
+log = logging.getLogger(__name__)
+
+
+def _learn_pass(case, result, state, turn_marks) -> None:
+    """Only a PASSED case teaches the pack a route. Each tester turn's actions are cut at the first step that did
+    not go cleanly (explore, loop stop, error, denial, deviation); the clean steps before it are saved with
+    provenance tags. A stuck, failed, blocked or unverified case writes nothing to learned.md."""
+    from . import learned, lessons
+    pending = (state.data.get("pending_behaviour") or {}).pop(case.id, [])
+    if result.verdict != "PASS":
+        return
     try:
-        acts = [a for a in state.data["action_log"][log_mark:] if a.get("case_id") == case.id]
-        line = learned.record_route(state.data.get("pack_root"), case.area, app, case.id, "reached", acts)
-        if line:
-            entry = state.data.setdefault("discovery", {}).setdefault(
-                discovery_key(case.area, app), {"source": "run", "recipes": [], "notes": ""})
-            entry.setdefault("recipes", []).insert(0, line)
-            state.data.setdefault("notes", []).append(f"saved route for {case.area or app} from {case.id}")
-            state.save()
-    except Exception:  # noqa: BLE001  learning must never fail a case
-        pass
+        prov = lessons.provenance(state, case.id)
+        for pb in pending:          # note_behaviour calls of a case that passed
+            learned.record_behaviour(state.data.get("pack_root"), pb.get("area"), pb.get("app"), pb["text"], case.id,
+                                     lessons.tag_string(prov, steps=[st.text for st in case.steps]))
+        for app, steps, lo, hi in turn_marks:
+            acts = [a for a in state.data["action_log"][lo:hi] if a.get("case_id") == case.id]
+            al = lessons.align_path([i + 1 for i in steps], acts)
+            if not al.actions or not al.reached:
+                continue
+            kept = [case.steps[i].text for i in steps[:al.reached]]
+            tags = lessons.tag_string(prov, steps=kept, reached=(al.reached, al.total))
+            line = learned.record_route(state.data.get("pack_root"), case.area, app, case.id, "PASS", al.actions, tags)
+            if line:
+                entry = state.data.setdefault("discovery", {}).setdefault(
+                    discovery_key(case.area, app), {"source": "run", "recipes": [], "notes": ""})
+                entry.setdefault("recipes", []).insert(0, lessons.strip_tags(line))
+                state.data.setdefault("notes", []).append(
+                    f"saved route for {case.area or app} from {case.id} (reached {al.reached}/{al.total}"
+                    + (f"; cut at step {al.diverged_at}: {al.why}" if al.diverged_at else "") + ")")
+                state.save()
+    except Exception as e:  # noqa: BLE001  learning must never fail a case
+        log.warning("saving the route of %s failed: %s", case.id, e)
 
 
 def _learn_failure(case, app, state, log_mark, why: str, notes: str) -> None:
-    """A stuck, looped or blocked turn writes what it hit into the pack's learned.md so the next run of this
-    area avoids the same dead end."""
+    """A stuck, looped or blocked turn is remembered for THIS RUN only (state.json, shown to a redo of the same
+    case as "already tried"). Nothing goes to the pack: no dead ends, no half routes."""
     from . import learned
     try:
         acts = [a for a in state.data["action_log"][log_mark:] if a.get("case_id") == case.id]
-        line = learned.record_stuck(state.data.get("pack_root"), case.area, app, case.id, why, notes, acts)
-        if line:
-            entry = state.data.setdefault("discovery", {}).setdefault(
-                discovery_key(case.area, app), {"source": "run", "recipes": [], "notes": ""})
-            entry.setdefault("recipes", []).insert(0, line)
-            state.data.setdefault("notes", []).append(f"saved stuck note for {case.area or app} from {case.id}")
-            state.checkpoint(f"{case.id}: saved where it got stuck to the pack")
-            state.save()
-    except Exception:  # noqa: BLE001  learning must never fail a case
-        pass
+        note = learned.stuck_note(case.id, why, notes, acts, app)
+        state.data.setdefault("already_tried", {}).setdefault(case.id, []).append(note)
+        state.save()
+    except Exception as e:  # noqa: BLE001
+        log.warning("noting the stuck turn of %s failed: %s", case.id, e)
 
 
 def _learn_outcome(case, result, state) -> None:
-    """Fixed code keeps what the app actually did for a decided case (PASS/FAIL), so later runs expect it."""
-    from . import learned
+    """Fixed code keeps what the app did for a PASSED case, so later runs expect it. A FAIL is a finding for the
+    bug draft (and memory, once reproduced), not a lesson about how the app behaves."""
+    from . import learned, lessons
     try:
-        if result.verdict not in ("PASS", "FAIL") or not (result.actual or "").strip():
+        if result.verdict != "PASS" or not (result.actual or "").strip():
             return
         apps = [s.app for s in case.steps if s.app not in ("none", "redmine")]
         if not apps:
             return
         text = f"{case.title}: {result.actual}"
-        if learned.record_behaviour(state.data.get("pack_root"), case.area, apps[-1], text, case.id):
+        tags = lessons.tag_string(lessons.provenance(state, case.id), steps=[st.text for st in case.steps])
+        if learned.record_behaviour(state.data.get("pack_root"), case.area, apps[-1], text, case.id, tags):
             state.data.setdefault("notes", []).append(f"saved behaviour for {case.area or apps[-1]} from {case.id}")
             state.save()
-    except Exception:  # noqa: BLE001  learning must never fail a case
-        pass
+    except Exception as e:  # noqa: BLE001
+        log.warning("saving the behaviour of %s failed: %s", case.id, e)
 
 
 def _propose_success_recipe(memory, case, state) -> None:

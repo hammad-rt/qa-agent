@@ -66,6 +66,7 @@ CAPTCHA_JS = r"""async (page) => {
 
 class CaptchaNeedsPerson(HelperError):
     """reCAPTCHA showed a picture puzzle (or the checkbox would not tick): only then does a person step in."""
+    kind = "captcha"
 
 
 async def solve_checkbox(browser) -> dict:
@@ -103,7 +104,22 @@ def _pick(boxes, field: dict):
 
 
 class LoginRejected(HelperError):
-    """The form was filled and submitted but the site kept showing it (wrong password, LDAP error, ...)."""
+    """The form was filled and submitted but the site kept showing it with no sign of an outage: most likely a
+    wrong password, so the person may be asked once for another."""
+    kind = "rejected"
+
+
+class LoginEnvironmentDown(HelperError):
+    """The login page or its page text shows an environment outage (auth backend such as LDAP unreachable, gateway
+    error, maintenance). The password is not the problem, so there is no re-prompt and no retry: the case is BLOCKED
+    with this reason."""
+    kind = "environment"
+
+
+def environment_block(text: str, pack=None) -> str | None:
+    """The outage marker found in login-page text (core markers plus the pack's error_markers), or None."""
+    from agent_tester.env_errors import classify_env_text
+    return classify_env_text(text, pack)
 
 
 async def run(browser, ctx, account: str, path: str = ""):
@@ -159,6 +175,16 @@ async def _attempt(browser, ctx, account: str, path: str = ""):
             # an earlier case already logged in on this app; the browser session is shared, so this is not an error
             return {"values": {"logged_in": "yes"}, "screenshots": [],
                     "notes": f"Already logged in on {ctx.app} (shared session); no login needed"}
+        marker = environment_block(form.get("error") or "", getattr(ctx, "pack", None))
+        if marker is None:
+            try:
+                marker = environment_block(await browser.snapshot(), getattr(ctx, "pack", None))
+            except Exception:  # noqa: BLE001  the outage check never hides the real error below
+                marker = None
+        if marker:
+            raise LoginEnvironmentDown(
+                f"environment problem on {ctx.app}: the login page shows {marker!r} instead of a login form. "
+                "This is not a password problem; do not retry the login.")
         raise HelperError("no login form on this page (no visible password field); if you are already logged in, "
                           "skip the login step")
     if not form.get("user"):
@@ -198,12 +224,19 @@ async def _attempt(browser, ctx, account: str, path: str = ""):
     shot = await browser.screenshot(free_name(ctx.shot_prefix, f"login-{ctx.app}-{account}", always_number=True))
     used = f"{_fdesc(form['user'])} / {_fdesc(form['password'])} / submit {_fdesc(sub) if sub else 'Enter'}"
     if still_on_form:
+        marker = environment_block(after.get("error") or "", getattr(ctx, "pack", None)) \
+            or environment_block(page, getattr(ctx, "pack", None))
+        if marker:
+            raise LoginEnvironmentDown(
+                f"environment problem on {ctx.app}: login for {account} ({acc['username']}) failed and the page says "
+                f"{(after.get('error') or marker)[:120]!r}. The login backend is not reachable; this is not a wrong "
+                "password. Do not retry; the case is BLOCKED until the environment is back.")
         seen = (f"the page says: {after['error']}" if after.get("error")
                 else "no error message, the form just stayed")
         raise LoginRejected(f"login failed for {account} ({acc['username']}) using {used}; {seen}. "
                           "Do not retry by hand.")
     _save_learned(ctx, {"user": _fdesc(form["user"]), "password": _fdesc(form["password"]),
-                        "submit": _fdesc(sub) if sub else "Enter"})
+                        "submit": _fdesc(sub) if sub else "Enter"}, typed=(acc.get("username"), password))
     return {"values": {"logged_in": "yes",
                        "role_ok": "yes" if role_ok else f"no (missing {', '.join(markers)})"},
             "screenshots": [shot], "notes": f"Logged in as {account} using {used}"}
@@ -227,13 +260,52 @@ def _learned(ctx) -> dict:
         return {}
 
 
-def _save_learned(ctx, fields: dict) -> None:
-    """Record the login form that worked for this app (field names only, no secrets) in the knowledge files."""
+_FIELD_NAME = re.compile(r"^[\w .:\-\[\]#/()]{1,60}$")
+
+
+def _known_logins(ctx, extra=()) -> set[str]:
+    """Usernames and passwords this run knows (pack accounts, plan answers, the login just typed), lower-cased.
+    Used only to compare against learned_logins.json values; never printed or logged."""
+    out = {str(x).strip().lower() for x in extra if x and len(str(x).strip()) >= 3}
+    try:
+        apps = (getattr(getattr(ctx, "pack", None), "config", None) or {}).get("apps") or {}
+        for a in apps.values():
+            for acc in ((a or {}).get("accounts") or {}).values():
+                for v in ((acc or {}).get("username"), os.environ.get((acc or {}).get("password_env") or "")):
+                    if v and len(str(v).strip()) >= 3:
+                        out.add(str(v).strip().lower())
+        plan = (getattr(getattr(ctx, "state", None), "data", None) or {}).get("plan") or {}
+        for r in plan.get("requirements") or []:
+            if str(r.get("key", "")).startswith("account.") and r.get("value") and len(str(r["value"]).strip()) >= 3:
+                out.add(str(r["value"]).strip().lower())
+    except Exception:  # noqa: BLE001  the shape check still applies
+        pass
+    return out
+
+
+def _field_names_only(fields, known: set[str] | frozenset = frozenset()) -> bool:
+    """learned_logins.json holds field names/ids/labels only. A value that looks like an e-mail, a credential, a
+    host or a record number (or is not a short identifier at all), or that IS a username or password this run
+    knows, is refused, so a real login can never land here."""
+    from agent_tester.lessons import refuse_reason
+    return isinstance(fields, dict) and all(
+        isinstance(v, str) and _FIELD_NAME.match(v) and not refuse_reason(v)
+        and not any(k == v.strip().lower() or (len(k) >= 6 and k in v.lower()) for k in known)
+        for v in fields.values())
+
+
+def _save_learned(ctx, fields: dict, typed=()) -> None:
+    """Record the login form that worked for this app (field names only, no secrets) in the knowledge files.
+    `typed` is the username and password just used: a field value equal to either is never written."""
     p = _learned_path(ctx)
     if not p or not fields.get("user") or os.environ.get("LOGIN_LEARN") == "0":
         return
-    data = _learned(ctx)
-    if data.get(ctx.app) != fields:
+    known = _known_logins(ctx, typed)
+    if not _field_names_only(fields, known):
+        return                                          # never write anything that could be a login detail
+    old = _learned(ctx)
+    data = {k: v for k, v in old.items() if _field_names_only(v, known)}    # also drops old bad entries
+    if data.get(ctx.app) != fields or data != old:
         data[ctx.app] = fields
         try:
             p.write_text(json.dumps(data, indent=2))

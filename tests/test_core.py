@@ -1,6 +1,7 @@
 import os
 import tempfile
 import unittest
+from unittest import mock
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -253,15 +254,45 @@ class CoordinatorTests(unittest.TestCase):
         self.assertEqual(res["TC3"].verdict, "SKIPPED")
         self.assertEqual(len(self.state.actions_for("TC1")), 3)
 
-    def test_incomplete(self):
+    def test_stuck_turn_is_stuck_not_incomplete_and_judge_only_comments(self):
+        # Code writes the status from state (STUCK, last step named); the judge may only add a reading of the evidence.
         tester = lambda app, brief, state: StepResult(case_id=brief["case_id"], app=app, limit_hit=True)
-        res = run_plan(self.plan(), self.state, {"portal": tester, "crm": tester},
-                       lambda *a: self.fail("judge should not run"))
-        self.assertEqual(res["TC1"].verdict, "AGENT INCOMPLETE")
+        seen = []
+
+        def judge(brief, actions, results, state):
+            seen.append(brief.get("stop_reason"))
+            return CaseResult(case_id=brief["case_id"], verdict="PASS", actual="the page showed the login form")
+        res = run_plan(self.plan(), self.state, {"portal": tester, "crm": tester}, judge)
+        self.assertEqual(res["TC1"].verdict, "NOT VERIFIED")           # the judge's PASS never becomes the status
+        self.assertTrue(res["TC1"].note.startswith("STUCK before step 1"), res["TC1"].note)
+        self.assertEqual(res["TC1"].actual, "the page showed the login form")
+        self.assertTrue(seen and seen[0].startswith("STUCK"))
+
+    def test_stuck_turn_survives_a_failing_judge(self):
+        tester = lambda app, brief, state: StepResult(case_id=brief["case_id"], app=app, limit_hit=True, steps_done=[1])
+        def judge(*a):
+            raise RuntimeError("judge down")
+        res = run_plan(self.plan(), self.state, {"portal": tester, "crm": tester}, judge)
+        self.assertEqual(res["TC1"].verdict, "NOT VERIFIED")
+        self.assertIn("STUCK at step 1", res["TC1"].note)
+
+    def test_stuck_judge_comment_can_be_turned_off(self):
+        tester = lambda app, brief, state: StepResult(case_id=brief["case_id"], app=app, limit_hit=True)
+        with mock.patch.dict("os.environ", {"QA_STUCK_TO_JUDGE": "0"}):
+            res = run_plan(self.plan(), self.state, {"portal": tester, "crm": tester},
+                           lambda *a: self.fail("judge should not run"))
+        self.assertEqual(res["TC1"].verdict, "NOT VERIFIED")
+
+    def test_missing_control_blocks_with_the_reason(self):
+        tester = lambda app, brief, state: StepResult(case_id=brief["case_id"], app=app, stuck=True,
+                                                      notes="stuck", missing_control="Remove button")
+        res = run_plan(self.plan(), self.state, {"portal": tester, "crm": tester}, lambda *a: None)
+        self.assertEqual(res["TC1"].verdict, "BLOCKED")
+        self.assertIn("Remove button", res["TC1"].note)
 
     def test_crash_marks_case_and_continues(self):
         def flaky(app, brief, state):
-            raise ConnectionError("LLM down")
+            raise RuntimeError("browser crashed")      # not a model outage (those pause the run: test_retries_orphans_usage)
         res = run_plan(self.plan(), self.state, {"portal": flaky, "crm": flaky}, lambda *a: None)
         self.assertEqual(res["TC1"].verdict, "AGENT INCOMPLETE")
         self.assertEqual(len(res), 3)          # the run went on past the crash

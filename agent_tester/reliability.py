@@ -32,10 +32,13 @@ async def with_retries(fn, *, attempts: int = 4, base: float = 2.0, cap: float =
             await sleep(delay)
 
 
-def wait_for_model(max_wait: float | None = None, every: float = 10.0, sleep=time.sleep, probe=None, on_tick=None) -> bool:
+def wait_for_model(max_wait: float | None = None, every: float = 10.0, sleep=time.sleep, probe=None, on_tick=None,
+                   wake=None, slice_s: float = 2.0) -> bool:
     """After a connection error, wait until the model server answers again (LLM_OUTAGE_WAIT seconds, default 300).
     Returns True once it answers, False if it stayed down. on_tick(waited, max_wait) runs before each sleep
-    (a heartbeat for the run page); an error in it never stops the wait."""
+    (a heartbeat for the run page); an error in it never stops the wait. wake() is polled every slice_s seconds
+    while sleeping, like every other wait: when it returns true (a guidance note arrived) the server is probed
+    at once instead of after the rest of the interval."""
     max_wait = float(os.environ.get("LLM_OUTAGE_WAIT", "300")) if max_wait is None else max_wait
     if probe is None:
         def probe():
@@ -60,8 +63,21 @@ def wait_for_model(max_wait: float | None = None, every: float = 10.0, sleep=tim
                 on_tick(waited, max_wait)
             except Exception:  # noqa: BLE001
                 pass
-        sleep(every)
-        waited += every
+        if wake is None:
+            sleep(every)
+            waited += every
+            continue
+        left = every
+        while left > 0:
+            step = min(slice_s, left)
+            sleep(step)
+            waited += step
+            left -= step
+            try:
+                if wake():
+                    break
+            except Exception:  # noqa: BLE001  a broken poll never stops the wait
+                pass
 
 
 class RunLocked(RuntimeError):

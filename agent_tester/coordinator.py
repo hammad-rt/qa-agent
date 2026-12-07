@@ -39,11 +39,37 @@ def model_outage_pause(state, label: str) -> None:
             state.checkpoint(f"paused: model server still unreachable after {int(waited)}s ({label})")
 
     from . import reliability
-    if reliability.wait_for_model(on_tick=tick):
+    if reliability.wait_for_model(on_tick=tick, wake=_outage_guidance_poll(state, label)):
         state.checkpoint(f"model server is back ({label}); continuing", status="running")
         return
     state.checkpoint(f"paused: model server stayed unreachable ({label}); resume the run when it is back", status="paused")
     raise RunPaused(f"the model server stayed unreachable for {budget}s ({label})")
+
+
+def _outage_guidance_poll(state, label: str):
+    """wake() for the outage wait: True when a guidance note arrived that was not there when the wait began. The
+    note stays queued (it goes to the first model call after the server is back); it is marked as waiting on the
+    model server and the run page gets a line, and the server is probed right away."""
+    from . import guidance as G
+    run_dir = getattr(state, "dir", None)
+    if run_dir is None:
+        return None
+    seen = {r["id"] for r in G.rows(run_dir)}
+
+    def poll() -> bool:
+        new = [r for r in G.rows(run_dir) if r["id"] not in seen]
+        if not new:
+            return False
+        notes = (G.read_state(run_dir).get("notes")) or {}
+        for r in new:
+            seen.add(r["id"])
+            if (notes.get(r["id"]) or {}).get("status") in ("delivered", "applied"):
+                continue
+            G.mark(state, r["id"], waiting_on="the model server")
+        state.checkpoint(f"paused: guidance received while the model server is unreachable ({label}); it goes to "
+                         "the first model call after the server is back")
+        return True
+    return poll
 
 
 class RunPaused(RuntimeError):

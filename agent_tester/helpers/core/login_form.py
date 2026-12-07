@@ -260,7 +260,10 @@ def _learned(ctx) -> dict:
         return {}
 
 
-_FIELD_NAME = re.compile(r"^[\w .:\-\[\]#/()]{1,60}$")
+_FIELD_NAME = re.compile(r"^[\w .:\-\[\]#/()?*]{1,60}$")   # labels may end in "?" or carry a required "*"
+# Stricter than lessons.refuse_reason for this file: a bare record number (#186770, Order 123456) or a password-like
+# word (10+ characters, both cases and 3+ digits) is never a field name.
+_NOT_A_FIELD = re.compile(r"\d{5,}|\b(?=\w*[a-z])(?=\w*[A-Z])(?=(?:\w*\d){3})\w{10,}\b")
 
 
 def _known_logins(ctx, extra=()) -> set[str]:
@@ -289,7 +292,7 @@ def _field_names_only(fields, known: set[str] | frozenset = frozenset()) -> bool
     knows, is refused, so a real login can never land here."""
     from agent_tester.lessons import refuse_reason
     return isinstance(fields, dict) and all(
-        isinstance(v, str) and _FIELD_NAME.match(v) and not refuse_reason(v)
+        isinstance(v, str) and _FIELD_NAME.match(v) and not refuse_reason(v) and not _NOT_A_FIELD.search(v)
         and not any(k == v.strip().lower() or (len(k) >= 6 and k in v.lower()) for k in known)
         for v in fields.values())
 

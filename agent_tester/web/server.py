@@ -72,7 +72,10 @@ def memory_change(mid: int, action: str, text: str = "") -> dict:
             return {"error": "no such memory"}
         status = {"approve": "active", "reject": "retired", "retire": "retired", "restore": "active",
                   "recheck": "needs_recheck"}.get(action)
-        if status in STATUSES:
+        if action == "approve":
+            from ..memory.service import Memory
+            Memory(st, "").approve([mid])        # same as the CLI approve: retires the active facts it contradicts
+        elif status in STATUSES:
             st.set_status(mid, status)
         elif action == "edit":
             text = " ".join((text or "").split())
@@ -477,9 +480,27 @@ def queue_view(d: Path, st: dict) -> dict:
         return {"entries": [], "log": [], "pending": [], "attempts": {}, "flaky": []}
 
 
+_USAGE_CACHE: dict[str, tuple[int, int, dict]] = {}
+_USAGE_CACHE_MAX = 64
+
+
 def usage_summary(p: Path) -> dict:
+    """Token totals for the run page. The run detail is polled every few seconds and trace.jsonl only grows, so the
+    totals are kept per file and recomputed only when its mtime or size changes."""
     from ..usage_log import summarize
-    return summarize(p)
+    try:
+        stt = Path(p).stat()
+        key = (stt.st_mtime_ns, stt.st_size)
+    except OSError:
+        return summarize(p)
+    hit = _USAGE_CACHE.get(str(p))
+    if hit and hit[:2] == key:
+        return dict(hit[2])
+    tot = summarize(p)
+    if len(_USAGE_CACHE) >= _USAGE_CACHE_MAX:
+        _USAGE_CACHE.pop(next(iter(_USAGE_CACHE)), None)
+    _USAGE_CACHE[str(p)] = (*key, tot)
+    return dict(tot)
 
 
 def cli_prompt(d: Path) -> dict | None:

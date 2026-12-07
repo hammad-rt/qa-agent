@@ -23,6 +23,14 @@ def _int(v, default: int) -> int:
         return default
 
 
+def no_retry_policy():
+    """LiteLLM's async retry wrapper retries any error when num_retries is set, including a 400 (bad request) or a
+    401 (bad key) that can never succeed. A retry_policy with 0 retries for those fails them fast; every other error
+    (429, 5xx, timeouts, connection) has no policy entry and keeps num_retries."""
+    from litellm.types.router import RetryPolicy
+    return RetryPolicy(BadRequestErrorRetries=0, AuthenticationErrorRetries=0)
+
+
 def model(settings: Settings, json_mode: bool = False, max_tokens: int | None = None, job: str = "tester"):
     """json_mode asks the server for a syntactically valid JSON object (vLLM supports it). LLM_JSON_MODE=0 turns it off."""
     from google.adk.models.lite_llm import LiteLlm
@@ -33,6 +41,7 @@ def model(settings: Settings, json_mode: bool = False, max_tokens: int | None = 
     nr = _int(get("LLM_NUM_RETRIES", "2"), 2)      # LiteLLM -> OpenAI client retries (connection, 429, 5xx) for short blips
     if nr > 0:
         extra["num_retries"] = nr
+        extra["retry_policy"] = no_retry_policy()
     from ..redact import effective_api_key
     base, name, key = job_model(settings, job)
     # Placeholder keys (none/null/empty) become a dummy — vLLM often needs no real key.

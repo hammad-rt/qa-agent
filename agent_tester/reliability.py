@@ -18,6 +18,69 @@ def is_retryable(e: BaseException) -> bool:
     return isinstance(e, (TimeoutError, ConnectionError, asyncio.TimeoutError)) or any(h in msg for h in RETRYABLE_HINTS)
 
 
+def _chain(e: BaseException):
+    """e and everything it was raised from or grouped with (anyio and ADK wrap errors)."""
+    seen, stack = set(), [e]
+    while stack:
+        x = stack.pop(0)
+        if x is None or id(x) in seen:
+            continue
+        seen.add(id(x))
+        yield x
+        stack += [x.__cause__, x.__context__, *getattr(x, "exceptions", ())]
+
+
+def model_server_problem(e: BaseException) -> dict | None:
+    """Tell a model-server failure (LiteLLM / OpenAI client errors) from any other error. Returns
+    {"kind": "timeout" | "unavailable" | "busy" | "refused" | "unreachable" | "error", "code": "504" or ""} or None."""
+    import re
+    for x in _chain(e):
+        if type(x).__module__.split(".")[0] not in ("litellm", "openai"):
+            continue
+        name, msg = type(x).__name__, str(x)
+        code = str(getattr(x, "status_code", "") or "")
+        if code not in ("401", "403", "429", "500", "502", "503", "504"):
+            # only a status the error text states ("Error code: 504", "504 Gateway Time-out"), not any number in it
+            m = re.search(r"(?:error code:?|status(?: code)?:?)\s*(401|403|429|500|502|503|504)\b"
+                          r"|\b(502|503|504) (?:bad gateway|service unavailable|gateway time-?out)", msg, re.I)
+            code = (m.group(1) or m.group(2)) if m else ""
+        if name in ("Timeout", "APITimeoutError", "ReadTimeout") or code == "504":
+            return {"kind": "timeout", "code": code}
+        if name in ("AuthenticationError", "PermissionDeniedError") or code in ("401", "403"):
+            return {"kind": "refused", "code": code}
+        if name == "RateLimitError" or code == "429":
+            return {"kind": "busy", "code": code}
+        if name in ("InternalServerError", "ServiceUnavailableError", "BadGatewayError") or code in ("500", "502", "503"):
+            return {"kind": "unavailable", "code": code}
+        if name in ("APIConnectionError", "ConnectError", "APIConnectionError"):
+            return {"kind": "unreachable", "code": ""}
+        first = (msg.strip().splitlines() or [""])[0]
+        first = re.sub(r"^(?:litellm\.\w+:\s*)?(?:\w*Exception\s*-\s*)?", "", first)
+        return {"kind": "error", "code": code, "detail": first[:200]}
+    return None
+
+
+def model_server_text(problem: dict, timeout_s: int | float | None = None) -> str:
+    """One plain sentence for a model_server_problem (no exception class names, no LiteLLM text)."""
+    kind, code = problem["kind"], problem.get("code") or ""
+    via = f" ({code} from the gateway)" if code else ""
+    if kind == "timeout":
+        if code:                                  # the gateway answered 504 itself: our own limit is not what ran out
+            return f"The model server did not answer{via}."
+        return f"The model server did not answer within {int(timeout_s)}s." if timeout_s \
+            else "The model server did not answer in time."
+    if kind == "unavailable":
+        return f"The model server is not available right now{via}."
+    if kind == "busy":
+        return f"The model server is busy and asked the agent to slow down{' (' + code + ')' if code else ''}."
+    if kind == "refused":
+        return f"The model server refused the request{' (' + code + ')' if code else ''}. Check the API key in Settings."
+    if kind == "unreachable":
+        return "Couldn't connect to the model server. Check the network or VPN and try again."
+    detail = (problem.get("detail") or "").strip()
+    return "The model server returned an error" + (f": {detail}" if detail else ".")
+
+
 async def with_retries(fn, *, attempts: int = 4, base: float = 2.0, cap: float = 30.0, sleep=asyncio.sleep, on_retry=None):
     """Call an async fn; retry retryable errors with exponential backoff and jitter."""
     for i in range(attempts):

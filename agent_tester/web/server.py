@@ -414,6 +414,28 @@ def _jira_allow_post() -> bool:
     return env_flag("JIRA_ALLOW_POST")
 
 
+GATE_MARKS = ("plan drafted", "stopped at plan gate", "user stopped at plan gate", "dry run: stopped after plan gate")
+
+
+def run_phase(st: dict, live: bool) -> str | None:
+    """Where a run is before and around the plan gate, so the pill can say more than "running" or "new":
+    fetching (state not written yet), planning (no plan yet), plan_gate (plan shown, waiting for the user),
+    testing (plan approved), stopped_at_gate (not running, plan drafted but never approved). None otherwise.
+    The checkpoint "plan drafted: waiting at the plan gate" marks the gate: the plan itself is saved only after the
+    user has answered the gate's questions."""
+    at_gate = bool(st.get("plan")) or any(str(c.get("label", "")).startswith(GATE_MARKS)
+                                          for c in st.get("checkpoints") or [])
+    if live:
+        if not st:
+            return "fetching"
+        if st.get("approved"):
+            return "testing"
+        return "plan_gate" if at_gate else "planning"
+    if at_gate and not st.get("approved") and st.get("status") in ("new", "stopped", "blocked"):
+        return "stopped_at_gate"
+    return None
+
+
 def run_summary(d: Path, *, jira_allow_post: bool | None = None) -> dict:
     st = _read_json(d / "state.json", {}) or {}
     plan = st.get("plan") or {}
@@ -431,7 +453,8 @@ def run_summary(d: Path, *, jira_allow_post: bool | None = None) -> dict:
     can_send = bool(is_jira and allow and results and not st.get("tracker_comment"))
     return {"id": d.name, "task": task, "tracker": tracker_of(task), "sent": bool(st.get("tracker_comment")),
             "jira_allow_post": allow, "can_send_jira": can_send,
-            "env": plan.get("env"),
+            "env": plan.get("env") or st.get("env"),       # the plan has it once drafted; state.env from the start
+            "phase": run_phase(st, live),
             "status": "running" if live else ("orphaned" if st.get("status") == "running" else st.get("status", "unknown")),
             "external": bool(live and not _job_on(d.name)), "cases": len(plan.get("cases") or []),
             "done": len(results), "counts": counts,

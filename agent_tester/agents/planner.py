@@ -5,21 +5,24 @@ from ..config import ROOT, Settings
 from ..models import TestPlan
 from ..redact import redact
 from . import prompts
-from .llm import model, run_json
+from .llm import model, run_json, timeout_s
+
+CALL_ATTEMPTS = 2        # per planner/reviewer call: the first try and one retry (a timeout is retried once only)
 
 
-def build_planner(settings: Settings, pack, env: str):
+def build_planner(settings: Settings, pack, env: str, json_mode: bool = True):
     from google.adk.agents import LlmAgent
     core = (ROOT / "core" / "core-testing-spec.md").read_text()
     instr = prompts.PLANNER.format(
         apps=", ".join(pack.apps), action_types=", ".join(pack.config.get("preapprovable_actions", []) + pack.config.get("always_ask_actions", [])),
         env=env, facts=pack.facts, core=core)
-    return LlmAgent(name="planner", model=model(settings, json_mode=True, job="planner"), instruction=_static(instr))
+    return LlmAgent(name="planner", model=model(settings, json_mode=json_mode, job="planner"), instruction=_static(instr))
 
 
-def build_reviewer(settings: Settings, task_text: str):
+def build_reviewer(settings: Settings, task_text: str, json_mode: bool = True):
     from google.adk.agents import LlmAgent
-    return LlmAgent(name="reviewer", model=model(settings, json_mode=True, job="planner"), instruction=_static(prompts.REVIEWER.format(task=task_text)))
+    return LlmAgent(name="reviewer", model=model(settings, json_mode=json_mode, job="planner"),
+                    instruction=_static(prompts.REVIEWER.format(task=task_text)))
 
 
 def _static(s: str):
@@ -80,13 +83,16 @@ async def plan_task(settings: Settings, pack, task_text: str, task_id: int, env:
                                      preapprovable=preapprovable, repair=repair)
     task_text = redact(task_text)
     planner = build_planner(settings, pack, env)
-    reviewer = build_reviewer(settings, (f"(This plan covers ONLY cases {only_case}. Do not report the task's other "
-                                         f"cases as missing.)\n\n" if only_case else "") + task_text)
+    reviewer_text = (f"(This plan covers ONLY cases {only_case}. Do not report the task's other "
+                     f"cases as missing.)\n\n" if only_case else "") + task_text
+    reviewer = build_reviewer(settings, reviewer_text)
+    wait = timeout_s("planner")
+    upto = f"waiting up to {wait}s" if wait else "no time limit"
     ask = f"Task #{task_id}:\n{task_text}\n\n" + (f"Saved lessons for this project (apply them, cite ids in inferred_source):\n{lessons}\n\n" if lessons else "") + (f"Plan ONLY these cases: {only_case}.\n" if only_case else "") + (_gen_text(task_text) if generate else "") + (
         "\nUser answers at the plan gate (binding):\n" + "\n".join(f"- {k}: {v}" for k, v in answers.items()) + "\n"
         if answers else "")
     feedback = ""
-    for _ in range(max_rounds):
+    for rnd in range(1, max_rounds + 1):
         def to_plan(data: dict) -> TestPlan:
             if not isinstance(data, dict):
                 raise ValueError("expected a JSON object")
@@ -96,12 +102,15 @@ async def plan_task(settings: Settings, pack, task_text: str, task_id: int, env:
 
         raw_dir = trace_path.parent if trace_path else None
         plan = await run_json(planner, ask + feedback, settings, validate=to_plan, label="planner",
-                              raw_dir=raw_dir, trace_path=trace_path)
+                              raw_dir=raw_dir, trace_path=trace_path, call_attempts=CALL_ATTEMPTS,
+                              plain_agent=lambda: build_planner(settings, pack, env, json_mode=False),
+                              status=lambda n, m: f"Planning #{task_id}: attempt {n} of {m} (round {rnd} of {max_rounds}), {upto}")
         if generate:                           # code marks generated cases, whatever the model said
             from ..casegen import mark_generated
             plan = mark_generated(plan)
         review = await run_json(reviewer, plan.model_dump_json(indent=1), settings, label="reviewer",
-                                raw_dir=raw_dir, trace_path=trace_path)
+                                raw_dir=raw_dir, trace_path=trace_path, call_attempts=CALL_ATTEMPTS,
+                                status=lambda n, m: f"Reviewing the plan #{task_id}: attempt {n} of {m} (round {rnd} of {max_rounds}), {upto}")
         from ..plan_checks import autofix, check_plan
         from ..data_prep import fill_data_requirements
         plan = autofix(plan, preapprovable, pack=pack)

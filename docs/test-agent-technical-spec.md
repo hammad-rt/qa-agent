@@ -259,7 +259,7 @@ created_at, last_confirmed_at, success_count, failure_count
 
 ## 9. Reliability, limits, security
 - **Limits**: 40 tool calls and 15 minutes per case (configurable); plan loop max 3 rounds. Limit hit: AGENT INCOMPLETE (BLOCKED is reserved for the app preventing the test), excluded from bug counts.
-- **LLM endpoint**: retries with backoff; no local fallback; persistent failure pauses the run at its checkpoint. Report records the actual model id and fingerprint.
+- **LLM endpoint**: retries with backoff (planner and reviewer: 90 s per call, one retry, `{}` once more without JSON mode, then stop); no local fallback; persistent failure pauses the run at its checkpoint. Report records the actual model id and fingerprint.
 - **Prompt injection**: Redmine text, wiki pages and page content are data; policy and allowlist are enforced in code.
 - **Secrets**: never typed into chat. Missing passwords are requested through a masked terminal prompt (`getpass`) and written to `.env` (or the keyring). Memory, reports, prompts, screenshots and traces hold only the env var name. Credentials found on a wiki page are not copied into memory; the user is asked to move them into `.env`.
 - **Redaction**: card numbers, non-test emails, phones and tokens masked before anything goes to the LLM. The endpoint has no API key today; Rolustech admins should know.

@@ -347,6 +347,18 @@ def cmd_test(settings: Settings, task_id: int | str, case: str | None, env: str,
         print(f"\nPlanning stopped: {e}")
         state.checkpoint(f"planner output unusable: {e}", status="blocked")
         return 4
+    except Exception as e:  # noqa: BLE001 - only the model server failing; anything else goes up unchanged
+        from .agents.llm import timeout_s
+        from .reliability import model_server_problem
+        if os.environ.get("AGENT_DEBUG") or model_server_problem(e) is None or model_unreachable(e):
+            raise
+        lessons_mem.store.close()
+        why = friendly_error(e, timeout_s("planner"))
+        _save_trace(state.dir / "agent_error.log")
+        print(f"\nPlanning stopped: {why}\nNo plan was drafted yet, and nothing else was changed. "
+              f"Start the test again when the model server is back.")
+        state.checkpoint(f"planner stopped: {why}", status="blocked")
+        return 4
     lessons_mem.store.close()
     if only:                                   # code enforces the case selection, whatever the planner returned
         from .modes import filter_plan
@@ -372,6 +384,7 @@ def cmd_test(settings: Settings, task_id: int | str, case: str | None, env: str,
     if generate:
         issues += casegen.check_generated(plan, casegen.task_sources(bundle, pack.facts))
     issues += _feature_checks(feature, plan, pack)
+    state.checkpoint("plan drafted: waiting at the plan gate")      # the run page tells this apart from planning
     gate.show_plan(plan, issues)
     if generate:
         for n in casegen.coverage_notes(plan, bundle.all_text()):
@@ -1054,7 +1067,7 @@ def unreachable_msg(settings, e) -> str:
             "command again.")
 
 
-def friendly_error(e: BaseException) -> str:
+def friendly_error(e: BaseException, model_timeout_s: int | float | None = None) -> str:
     """One plain sentence for any failure, so the user never sees a raw traceback."""
     import requests
     from .preflight.redmine import RedmineError
@@ -1063,6 +1076,10 @@ def friendly_error(e: BaseException) -> str:
     from .notify import EmailNotAllowed
     from .agents.llm import LLMOutputError
     msg = str(e).strip() or type(e).__name__
+    from .reliability import model_server_problem, model_server_text
+    problem = model_server_problem(e)
+    if problem is not None:                       # LiteLLM / OpenAI client errors: never show their raw text
+        return model_server_text(problem, model_timeout_s)
     if isinstance(e, RedmineError):
         return f"Redmine: {msg}"
     from .preflight.jira import JiraError

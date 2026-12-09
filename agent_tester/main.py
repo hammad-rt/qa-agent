@@ -475,6 +475,7 @@ def cmd_test(settings: Settings, task_id: int | str, case: str | None, env: str,
     from .preflight.health import ticket_from_bundle
     state.data["preflight_ticket"] = ticket_from_bundle(bundle, task_text)
     state.data["preflight_opts"] = {"skip": skip_preflight, "run_anyway": run_anyway}
+    state.save()          # written now, so the web UI stops saying "at the plan gate" during the health checks
     return _execute(settings, pack, plan, state, policy, memory)
 
 

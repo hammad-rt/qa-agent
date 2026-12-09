@@ -16,6 +16,10 @@ def enforce_rules(r: CaseResult, brief: dict, actions: list[dict], step_results:
     """Fixed checks on top of the judge's call."""
     shots = [s for sr in step_results for s in sr.screenshots]
     r.evidence = r.evidence or shots
+    if r.verdict == "AGENT INCOMPLETE":
+        # Only code writes this (a crash). A judge that chooses it did not decide: NOT VERIFIED, keeping its note.
+        r.verdict = "NOT VERIFIED"
+        r.note = ((r.note or "") + " The judge could not decide from the evidence.").strip()
     if r.verdict == "PASS" and not shots:
         r.verdict, r.note = "NOT VERIFIED", ((r.note or "") + " Required evidence missing.").strip()
     req = [int(n) for n in (brief.get("required_steps") or []) if str(n).isdigit()]

@@ -126,7 +126,7 @@ class OutagePause(unittest.TestCase):
             raise ConnectionError("model down")
         with mock.patch("agent_tester.reliability.wait_for_model", return_value=False):
             res = run_plan(self.plan(), self.state, {"portal": tester}, judge)
-        self.assertEqual(res["TC1"].verdict, "AGENT INCOMPLETE")
+        self.assertEqual(res["TC1"].verdict, "BLOCKED")                      # an outage, not a crash
         self.assertEqual(res["TC1"].evidence, ["tc1-1.png"])                  # the testing done is kept
         self.assertIn("not judged", res["TC1"].note)
 
@@ -143,7 +143,7 @@ class OutagePause(unittest.TestCase):
             raise ConnectionError("dns failure")
         with mock.patch("agent_tester.reliability.wait_for_model", return_value=False):
             res = run_plan(plan, self.state, {"portal": portal, "crm": crm}, lambda *a: None)
-        self.assertEqual(res["TC1"].verdict, "AGENT INCOMPLETE")         # not paused: a resume would save again
+        self.assertEqual(res["TC1"].verdict, "BLOCKED")                   # not paused: a resume would save again
         self.assertEqual(res["TC1"].evidence, ["saved.png"])
         self.assertIn("already changed data", res["TC1"].note)
 

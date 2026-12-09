@@ -566,7 +566,8 @@ def _run_case(plan, case, state, testers, judge, max_retries, manual_login=None,
                         if not earlier:
                             raise                     # nothing changed yet: resume replays the case safely
                         # an earlier turn of this case changed data: a resume would repeat it, so keep the evidence
-                        return CaseResult(case_id=case.id, verdict="AGENT INCOMPLETE", expected=case.expected,
+                        # An outage is the environment, not a crash of the agent: BLOCKED with the reason.
+                        return CaseResult(case_id=case.id, verdict="BLOCKED", expected=case.expected,
                                           values={k: v for r in results for k, v in r.values.items()},
                                           evidence=[s for r in results for s in r.screenshots],
                                           note=f"the model server stayed unreachable during {app}; an earlier step "
@@ -576,10 +577,14 @@ def _run_case(plan, case, state, testers, judge, max_retries, manual_login=None,
                     continue
                 if changed or attempt > max_retries:  # never replay a turn that changed data; mark the case and go on
                     state.checkpoint(f"{case.id} ({app}) failed: {type(e).__name__}: {e}")
-                    return CaseResult(case_id=case.id, verdict="AGENT INCOMPLETE", expected=case.expected,
+                    # A model-server outage is the environment (BLOCKED); anything else is a real crash.
+                    down = is_retryable(e)
+                    return CaseResult(case_id=case.id, verdict="BLOCKED" if down else "AGENT INCOMPLETE",
+                                      expected=case.expected,
                                       values={k: v for r in results for k, v in r.values.items()},
                                       evidence=[s for r in results for s in r.screenshots],
-                                      note=f"tester on {app} crashed: {type(e).__name__}: {str(e)[:200]}"
+                                      note=(f"the model server was unreachable during {app}: {type(e).__name__}: {str(e)[:200]}"
+                                            if down else f"tester on {app} crashed: {type(e).__name__}: {str(e)[:200]}")
                                            + ("; it had already changed data, check the record" if changed else ""))
         sr = _maybe_continue(app, brief, sr, state, tester, log_mark)
         if before is not None:                        # merge with what the paused turn had already done
@@ -655,11 +660,12 @@ def _run_case(plan, case, state, testers, judge, max_retries, manual_login=None,
                     try:
                         model_outage_pause(state, f"{case.id}: judge")
                     except RunPaused as rp:       # the testing is done: keep its evidence, don't replay it on resume
-                        return CaseResult(case_id=case.id, verdict="AGENT INCOMPLETE", expected=case.expected,
+                        # The judge model was unreachable: BLOCKED (environment), evidence kept, not a crash.
+                        return CaseResult(case_id=case.id, verdict="BLOCKED", expected=case.expected,
                                           values={k: v for r in results for k, v in r.values.items()},
                                           evidence=[s for r in results for s in r.screenshots],
-                                          note=f"not judged: {rp}. The steps ran and their evidence is kept; "
-                                               "rerun this case to get a verdict")
+                                          note=f"not judged, the judge model was unreachable: {rp}. The steps ran and "
+                                               "their evidence is kept; rerun this case to get a verdict")
                     finally:
                         _G.note_waiting(state, None)
                     continue
@@ -667,7 +673,8 @@ def _run_case(plan, case, state, testers, judge, max_retries, manual_login=None,
     except RunPaused:
         raise
     except Exception as e:                        # noqa: BLE001  judge output unusable; keep the run going
-        return CaseResult(case_id=case.id, verdict="AGENT INCOMPLETE", expected=case.expected,
+        # Unusable judge output is not an app result and not an agent crash: the evidence stays, the outcome is open.
+        return CaseResult(case_id=case.id, verdict="NOT VERIFIED", expected=case.expected,
                           values={k: v for r in results for k, v in r.values.items()},
                           evidence=[s for r in results for s in r.screenshots],
                           note=f"the judge could not decide: {type(e).__name__}: {str(e)[:300]}")

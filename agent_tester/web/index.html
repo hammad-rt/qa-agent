@@ -433,7 +433,7 @@ async function apiRead(r){const ct=(r.headers.get('content-type')||'').toLowerCa
  return j}
 async function apiFetch(p,init){let r;try{r=await fetch(p,init)}catch(e){netFail();const er=new Error("Can't reach the qa-agent server. Is agent_tester web still running?");er.network=true;throw er}netOk();return apiRead(r)}
 // List endpoints must answer with a list; anything else (a proxy's {}, a half-started server) is a plain error (UI-31).
-function asList(x,what){if(!Array.isArray(x))throw new Error(`The server sent an unexpected ${what} (not a list). Nothing was changed on this page.`);return x}
+function asList(x,what){if(!Array.isArray(x))throw new Error(`The server sent an unexpected reply instead of the ${what}. Nothing was changed on this page.`);return x}
 const arr=x=>Array.isArray(x)?x:[];
 async function startJob(b){const j=await api('/api/start',b);if(!j||!j.id)throw new Error('The server did not start the run (its reply had no job id). Nothing is running.');return j}
 // ---- views: home (New run + runs), run, settings. Below 1024 px only one shows at a time. ----

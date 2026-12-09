@@ -39,12 +39,12 @@ Every case gets exactly one label. Every label other than PASS gets a "What this
 | PASS | Expected result seen and evidenced |
 | FAIL | The app did something different from the expected result |
 | PARTIAL | Some checks passed, at least one failed or could not be checked |
-| BLOCKED | The app or environment prevents the test (for example only M-Pesa offered, a control or data is missing, or the login backend is down). Code writes it, with the reason, when the tester reports a missing control |
-| NOT VERIFIED | The step ran but the outcome cannot be observed from the available tools. Also written by code when a turn is stopped (loop, page unchanged, limit): the note starts `STUCK at step N` (or `STUCK before step 1`); a PASS with a plan step never marked done is also changed to this |
+| BLOCKED | The app or environment prevents the test (for example only M-Pesa offered, a control or data is missing, the login backend is down, or the model server stayed unreachable). Code writes it, with the reason, when the tester reports a missing control, or when the model server stays down during a tester turn after the run changed data, or while judging (the evidence is kept; rerun the case) |
+| NOT VERIFIED | The step ran but the outcome cannot be observed from the available tools. Also written by code when a turn is stopped (loop, page unchanged, limit): the note starts `STUCK at step N` (or `STUCK before step 1`); a PASS with a plan step never marked done is also changed to this. Also written when the judge's answer cannot be used (it errored or returned something unusable) or the judge answered AGENT INCOMPLETE |
 | NOT VERIFIED (cache) | Set by code only, never by the judge: a JS/CSS/template case FAILED (or was PARTIAL) after a server-side cache reset (e.g. Quick Repair) that left the asset version marker unchanged, so the browser may have run old code. The judge's FAIL and actual stay in the note. PASS is never overridden. |
 | NOT TESTED | The UI cannot produce the data the case needs. Set by the data-prep path, not a FAIL. |
 | SKIPPED | Not run, by user decision or because a prerequisite was skipped |
-| AGENT INCOMPLETE | A real crash of the tester or judge (an exception). Not an app problem; excluded from bug counts |
+| AGENT INCOMPLETE | A real crash of the tester (an exception that is not a model outage). Written by code only; the judge never chooses it. Not an app problem; excluded from bug counts |
 
 Rules:
 - A FAIL needs evidence: the expected value, the actual value, and a screenshot.

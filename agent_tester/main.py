@@ -5,8 +5,8 @@
   rerun <task_id> --cases TC2,TC4     rerun chosen cases from the latest approved plan (no new planning)
   resume <run_dir>
   web [--port 8765]                  web UI: start runs, answer questions, watch steps, reports
-  report <run_dir>                    rebuild report.html / report.pdf and bug drafts
-  bugs <run_dir> [--post]             list bug drafts; --post asks before posting each one to Redmine
+  report <run_dir>                    rebuild report.html / report.pdf and bug drafts (no tracker needed)
+  bugs <run_dir> [--post --allow-create-issues]   list bug drafts; creating Redmine issues needs both flags and asks per draft
   correct <run_dir> <case_id> <VERDICT> "<why>" [--general]   save a lesson now and fix the result
   memory list|pending|approve <ids>|retire <ids> [--project <pack>]
   leftovers <run_dir>                 test data and settings the run left behind
@@ -18,6 +18,7 @@ import asyncio
 import json
 import logging
 import os
+import re
 import sys
 from datetime import datetime
 from pathlib import Path
@@ -298,6 +299,7 @@ def cmd_test(settings: Settings, task_id: int | str, case: str | None, env: str,
         draft = None                                  # drafted for another environment: plan again
     state, draft = _state_for_run(settings.runs_dir, task_id, draft, draft_src, draft_state, subtasks)
     state.data["env"] = env                       # known even if the run is stopped before planning
+    state.data["pack_slug"] = pack.slug           # lets a report be rebuilt later without asking the tracker
     if snap is not None:
         (state.dir / "ticket_snapshot.json").write_text(json.dumps(snap, ensure_ascii=False))   # what the cases came from
     state.data["mode"] = {"cases": parse_cases_early(case), "subtasks": bool(subtasks)}
@@ -440,7 +442,7 @@ def cmd_test(settings: Settings, task_id: int | str, case: str | None, env: str,
         plan = autofix(plan, pack=pack)
         (state.dir / "generated_cases.textile").write_text(casegen.to_textile(plan, bundle.issue.get("subject", "")))
         print(f"Generated cases saved in {state.dir / 'generated_cases.textile'}. "
-              f"After the run you can post them to Redmine with: cases {state.dir} --post")
+              f"After the run you can post them to Redmine with: cases {state.dir} --post --allow-create-issues")
     from .auto import is_auto
     if is_auto():                                     # test data is the agent's job: find or create it in the run
         for r in G.open_questions(plan.requirements):
@@ -796,21 +798,57 @@ def _rerun_in_place(settings: Settings, run_dir: Path, case_ids: list[str],
     return _execute(settings, pack, plan, state, policy, open_memory(settings, pack))
 
 
+def pack_for_report(settings, run_dir: Path, state, pack_slug: str | None = None):
+    """The pack to rebuild a report with, found without the tracker where the run folder already says which one.
+    Order: --project, the run's own pack folder, the pack slug saved with the run, the project in the saved ticket
+    copy (ticket_snapshot.json), a Jira key's project part, and only then a tracker lookup. Returns (pack, why):
+    ``pack`` is None when none could be found (the report is then built without bug drafts) and ``why`` says so."""
+    import json
+    from .preflight.pack_loader import NoPackFound, find_pack, load_pack
+    if pack_slug:
+        return load_pack(settings.packs_dir / pack_slug), ""
+    root, slug = state.data.get("pack_root"), state.data.get("pack_slug")
+    if root and (Path(root) / "pack.yaml").exists():
+        return load_pack(Path(root)), ""
+    if slug and re.fullmatch(r"[A-Za-z0-9][\w.-]*", str(slug)) and (settings.packs_dir / slug / "pack.yaml").exists():
+        return load_pack(settings.packs_dir / slug), ""
+    from .preflight.tracker import tracker_of
+    task, proj = state.plan.task_id, None
+    if tracker_of(task) == "jira":
+        proj = str(task).rsplit("-", 1)[0]
+    else:
+        try:
+            snap = json.loads((Path(run_dir) / "ticket_snapshot.json").read_text())
+            proj = ((snap.get("main") or {}).get("issue") or {}).get("project", {}).get("id")
+        except (OSError, ValueError, AttributeError):
+            proj = None
+    why = ""
+    if proj is None:
+        try:
+            proj = _project_of(settings, task)
+        except Exception as e:                    # noqa: BLE001  tracker down: build without the pack, say so
+            why = f"the tracker could not be reached ({type(e).__name__}), so the project pack was not found"
+    if proj is not None:
+        try:
+            return find_pack(settings.packs_dir, [proj]), ""
+        except NoPackFound as e:
+            why = str(e)
+    return None, why
+
+
 def cmd_report(settings: Settings, run_dir: Path, pack_slug: str | None) -> int:
-    from .preflight.pack_loader import load_pack
+    """Build report.html from the run folder. Needs no tracker: when the pack cannot be found offline the report is
+    still built from the saved results, without bug drafts, and the note says why."""
     from .report.builder import build_report
     from .run_state import RunState
     state = RunState(run_dir)
     if not state.plan:
         print("This run has no plan yet, so there is nothing to report.")
         return 1
-    root = state.data.get("pack_root")
-    if pack_slug:
-        pack = load_pack(settings.packs_dir / pack_slug)
-    elif root and (Path(root) / "pack.yaml").exists():
-        pack = load_pack(Path(root))          # the run's own pack: no Redmine call needed
-    else:
-        pack = _pack_for_run(settings, state.plan)
+    pack, why = pack_for_report(settings, run_dir, state, pack_slug)
+    if pack is None:
+        print(f"Note: {why}. Built the report from the saved results without bug drafts; "
+              "run it again with --project <pack> to add them.")
     out = build_report(state, pack)
     print(f"Report: {state.data.get('report_pdf') or out}")
     return 0
@@ -914,7 +952,12 @@ def cmd_pack(settings: Settings, action: str, slug: str, name: str | None, proje
     return 0 if not probs else 1
 
 
-def cmd_bugs(settings: Settings, run_dir: Path, post: bool, pack_slug: str | None) -> int:
+CREATE_OFF = ("Nothing was created. This command can create issues in Redmine, so it only does so with the explicit "
+              "opt-in flag --allow-create-issues together with --post (you are then asked about each one). "
+              "What is shown above is only a preview.")
+
+
+def cmd_bugs(settings: Settings, run_dir: Path, post: bool, pack_slug: str | None, allow_create: bool = False) -> int:
     from . import gate
     from .preflight.pack_loader import load_pack
     from .preflight.redmine import Redmine
@@ -938,6 +981,9 @@ def cmd_bugs(settings: Settings, run_dir: Path, post: bool, pack_slug: str | Non
     if not post:
         print(f"\nFull drafts: {run_dir / 'bug_drafts.md'}")
         return 0
+    if not allow_create:                          # creating Redmine issues is opt-in, off by default
+        print(f"\nFull drafts: {run_dir / 'bug_drafts.md'}\n{CREATE_OFF}")
+        return 2
     state = RunState(run_dir)
     pack = load_pack(settings.packs_dir / pack_slug) if pack_slug else _pack_for_run(settings, state.plan)
     rm = Redmine(settings.redmine_url, settings.redmine_api_key)
@@ -996,7 +1042,7 @@ def cmd_send_jira(settings: Settings, run_dir: Path, post: bool, pack_slug: str 
     return 0
 
 
-def cmd_cases(settings: Settings, run_dir: Path, post: bool, pack_slug: str | None) -> int:
+def cmd_cases(settings: Settings, run_dir: Path, post: bool, pack_slug: str | None, allow_create: bool = False) -> int:
     """Show the generated cases of a run, or post them to Redmine as a "Test Cases" child (asks first)."""
     from . import casegen, gate
     from .preflight.pack_loader import load_pack
@@ -1018,6 +1064,9 @@ def cmd_cases(settings: Settings, run_dir: Path, post: bool, pack_slug: str | No
     if state.data.get("cases_posted"):
         print(f"Already posted as #{state.data['cases_posted']}.")
         return 0
+    if not allow_create:                          # creating a Redmine issue is opt-in, off by default
+        print(CREATE_OFF)
+        return 2
     pack = load_pack(settings.packs_dir / pack_slug) if pack_slug else _pack_for_run(settings, plan)
     rm = Redmine(settings.redmine_url, settings.redmine_api_key)
     task = rm.issue(plan.task_id)
@@ -1222,6 +1271,8 @@ def _main(argv=None) -> int:
     bg = sub.add_parser("bugs")
     bg.add_argument("run_dir", type=Path)
     bg.add_argument("--post", action="store_true")
+    bg.add_argument("--allow-create-issues", action="store_true",
+                    help="opt in to creating Redmine issues with --post (off by default; Jira runs are not affected)")
     bg.add_argument("--project")
     r = sub.add_parser("resume")
     r.add_argument("run_dir", type=Path)
@@ -1259,6 +1310,8 @@ def _main(argv=None) -> int:
     cs = sub.add_parser("cases", help="show generated test cases of a run, or post them to Redmine")
     cs.add_argument("run_dir", type=Path)
     cs.add_argument("--post", action="store_true")
+    cs.add_argument("--allow-create-issues", action="store_true",
+                    help="opt in to creating the Test Cases issue in Redmine with --post (off by default)")
     cs.add_argument("--project")
     lo = sub.add_parser("leftovers")
     lo.add_argument("run_dir", type=Path)
@@ -1309,7 +1362,7 @@ def _main(argv=None) -> int:
     if a.cmd == "report":
         return cmd_report(settings, a.run_dir, a.project)
     if a.cmd == "bugs":
-        return cmd_bugs(settings, a.run_dir, a.post, a.project)
+        return cmd_bugs(settings, a.run_dir, a.post, a.project, a.allow_create_issues)
     if a.cmd == "correct":
         return cmd_correct(settings, a.run_dir, a.case_id, a.verdict, a.why, a.general, a.project)
     if a.cmd == "memory":
@@ -1323,7 +1376,7 @@ def _main(argv=None) -> int:
     if a.cmd == "helpers":
         return cmd_helpers(settings, a.action, a.project)
     if a.cmd == "cases":
-        return cmd_cases(settings, a.run_dir, a.post, a.project)
+        return cmd_cases(settings, a.run_dir, a.post, a.project, a.allow_create_issues)
     if a.cmd == "eval":
         return cmd_eval(settings, a.project, a.live, a.rebuild, a.cases)
     return cmd_resume(settings, a.run_dir, skip_preflight=getattr(a, "skip_preflight", False),

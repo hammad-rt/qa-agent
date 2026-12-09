@@ -215,7 +215,7 @@ class CoordinatorSafety(unittest.TestCase):
             raise ConnectionError("LLM dropped")
         res = run_plan(plan, self.state, {"portal": tester}, lambda *a: None)
         self.assertEqual(calls["n"], 1)
-        self.assertEqual(res["TC1"].verdict, "AGENT INCOMPLETE")
+        self.assertEqual(res["TC1"].verdict, "BLOCKED")
         self.assertIn("check the record", res["TC1"].note)
 
     def test_baseline_and_final(self):

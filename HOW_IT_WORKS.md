@@ -97,3 +97,5 @@ From `/var/www/html/qa-agent`:
     .venv/bin/python -m agent_tester memory pending --project savostore
 
 Each run's plan, step log, screenshots and report are kept in `runs/<run folder>/`.
+
+The web UI answers only requests addressed to this computer (`http://127.0.0.1:8765` or `http://localhost:8765`); any other host name gets "This server only accepts requests addressed to this computer", which stops DNS-rebinding pages. Starting it with an explicit non-loopback `--host` (for example `--host 0.0.0.0`) lifts that check, but starting, stopping, deleting, answering and connecting Jira still work only from `127.0.0.1` on this computer.

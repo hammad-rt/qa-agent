@@ -6,6 +6,7 @@ localhost only. Runs are started as the normal CLI in a subprocess, so the web U
 from __future__ import annotations
 
 import json
+import re
 import mimetypes
 import os
 import signal
@@ -561,18 +562,20 @@ def _loopback_peer(addr: str) -> bool:
     return ip.is_loopback or bool(getattr(ip, "ipv4_mapped", None) and ip.ipv4_mapped.is_loopback)
 
 
+# Hostname 127.x.x.x, localhost or [::1], with an optional port. Nothing else (no ::ffff:127.0.0.1, no "localhost.").
+_LOOPBACK_HOST = re.compile(r"(?:localhost|127(?:\.(?:25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])){3}|\[::1\])(?::[0-9]{1,5})?",
+                            re.IGNORECASE)
+HOST_REFUSED = "This server only accepts requests addressed to this computer"
+
+
 def _loopback_host(host_header: str) -> bool:
-    """Host header names this computer (127.x, localhost, [::1]): refuses DNS-rebinding pages whose Origin and Host
-    are both the attacker's name."""
-    h = (host_header or "").strip().lower()
-    h = h[1:h.index("]")] if h.startswith("[") and "]" in h else h.rsplit(":", 1)[0]
-    if h == "localhost":
-        return True
-    import ipaddress
-    try:
-        return ipaddress.ip_address(h).is_loopback
-    except ValueError:
-        return False
+    """Host header names this computer: refuses DNS-rebinding pages, whose Origin and Host are both the attacker's name."""
+    return bool(_LOOPBACK_HOST.fullmatch((host_header or "").strip()))
+
+
+def _loopback_bind(host: str) -> bool:
+    """The --host the server listens on is this computer only (127.x, localhost, ::1)."""
+    return _loopback_host(f"[{host}]" if ":" in host else host)
 
 
 def _oauth_page(ok: bool, msg: str) -> str:
@@ -689,6 +692,31 @@ def _ticket_cache_file(kind: str, task_id) -> Path | None:
 class Handler(BaseHTTPRequestHandler):
     def log_message(self, *a):
         pass
+
+    def parse_request(self) -> bool:
+        """Every request on every method (static page included) must be addressed to this computer, unless the server was
+        started with an explicit non-loopback --host (then only the per-route loopback rules apply)."""
+        if not super().parse_request():
+            return False
+        if getattr(self.server, "any_host", False):
+            return True
+        hosts = self.headers.get_all("Host") or []
+        if len(hosts) == 1 and _loopback_host(hosts[0]):
+            return True
+        self.close_connection = True
+        api = urlparse(self.path).path.startswith("/api/")
+        body = (json.dumps({"error": HOST_REFUSED}) if api else HOST_REFUSED + "\n").encode()
+        try:
+            self.send_response(403)
+            self.send_header("Content-Type", "application/json" if api else "text/plain; charset=utf-8")
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            if self.command != "HEAD":
+                self.wfile.write(body)
+        except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
+            pass
+        return False
 
     def _send(self, code: int, body, ctype="application/json"):
         data = body if isinstance(body, bytes) else (json.dumps(body, default=str) if ctype == "application/json"
@@ -817,7 +845,7 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         try:
             parts = [p for p in urlparse(self.path).path.split("/") if p]
-            why = self._refusal(parts)        # before the body is read and before any route; per-route checks below are extra
+            why = self._refusal(parts)        # JSON + same Origin for every POST, before the body is read and before any route
             if why:
                 return self._send(403, {"error": why})
             b = self._body()
@@ -829,9 +857,6 @@ class Handler(BaseHTTPRequestHandler):
                 if not d:
                     return self._send(404, {"error": "no such run"})
                 if parts[3] == "answer":           # answer to a terminal run's question (card); first answer wins
-                    why = self._local_json()
-                    if why:
-                        return self._send(403, {"error": why})
                     from .. import prompt_channel
                     if urlparse("//" + (self.headers.get("Host") or "")).hostname not in ("127.0.0.1", "localhost", "::1"):
                         return self._send(403, {"error": "answers are accepted from this computer only"})
@@ -842,13 +867,10 @@ class Handler(BaseHTTPRequestHandler):
                     r = save_guide(d, b.get("text", ""))
                     return self._send(r.pop("status", 200) if "error" in r else 200, r)
                 if parts[3] == "queue":            # Redo / Undo / account for one attempt; applied by the run itself
-                    why = self._local_json()           # it can start data-changing work, so this computer's page only
-                    if why:
-                        return self._send(403, {"error": why})
                     r = queue_request(d, b)
                     return self._send(r.pop("status", 200) if "error" in r else 200, r)
                 if parts[3] in ("cancel", "mark-paused"):   # this computer only, JSON from this page (as /answer)
-                    why = self._local_json() or (None if _loopback_host(self.headers.get("Host", ""))
+                    why = (None if _loopback_host(self.headers.get("Host", ""))
                                                  and _loopback_peer(self.client_address[0])
                                                  else "this action is accepted from this computer only")
                     if why:
@@ -908,12 +930,9 @@ class Handler(BaseHTTPRequestHandler):
                 (d / "learned.md").write_text(text if text.endswith("\n") else text + "\n")
                 return self._send(200, {"ok": True})
             if len(parts) == 4 and parts[:3] == ["api", "settings", "test"]:
-                why = self._local_json()
-                if why:
-                    return self._send(403, {"error": why})
                 return self._send(200, settings_api.test_connection(parts[3], str(b.get("auth") or "") or None))
             if parts == ["api", "jira", "oauth", "start"]:
-                why = self._local_json() or (None if _loopback_host(self.headers.get("Host", ""))
+                why = (None if _loopback_host(self.headers.get("Host", ""))
                                              else "open the web UI at http://127.0.0.1:<port> to connect Jira")
                 if why:
                     return self._send(403, {"error": why})
@@ -930,7 +949,7 @@ class Handler(BaseHTTPRequestHandler):
                     return self._send(409, {"error": str(e)})
                 return self._send(200, {"authorize_url": url})
             if parts == ["api", "jira", "oauth", "disconnect"]:
-                why = self._local_json() or (None if _loopback_host(self.headers.get("Host", ""))
+                why = (None if _loopback_host(self.headers.get("Host", ""))
                                              else "open the web UI at http://127.0.0.1:<port> to connect Jira")
                 if why:
                     return self._send(403, {"error": why})
@@ -983,9 +1002,6 @@ class Handler(BaseHTTPRequestHandler):
                     if not _subtasks_of(d):
                         args.append("--no-subtasks")
                 elif b.get("send"):                   # manual "Send results to Jira": one comment, asks first
-                    why = self._local_json()
-                    if why:
-                        return self._send(403, {"error": why})
                     from ..config import Settings
                     from ..main import JIRA_SEND_OFF
                     d = self._run(str(b["send"]))
@@ -1061,6 +1077,10 @@ class Handler(BaseHTTPRequestHandler):
 
 def serve(host: str = "127.0.0.1", port: int = 8765) -> int:
     srv = ThreadingHTTPServer((host, port), Handler)
+    srv.any_host = not _loopback_bind(host)     # explicit non-loopback --host: no global Host check, per-route rules stay
+    if srv.any_host:
+        print(f"Listening on {host}: requests addressed to any host name are accepted; start, stop, delete, answers and "
+              "Jira connect still need http://127.0.0.1 on this computer.")
     print(f"qa-agent web UI: http://{host}:{port}  (Ctrl+C to stop)")
     try:
         srv.serve_forever()

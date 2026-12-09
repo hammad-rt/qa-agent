@@ -31,17 +31,39 @@ def no_retry_policy():
     return RetryPolicy(BadRequestErrorRetries=0, AuthenticationErrorRetries=0)
 
 
+PLANNER_TIMEOUT_S = 90           # one planner/reviewer call; a healthy plan answers well inside this
+
+
+def timeout_s(job: str = "tester") -> int:
+    """Seconds one model call may wait for the server before it fails (0 = no limit). The planner and reviewer use
+    llm.planner_timeout_s (default 90); every other job uses llm.timeout_s (default 0: the tester is unchanged)."""
+    from ..user_settings import get
+    if job == "planner":
+        return _int(get("LLM_PLANNER_TIMEOUT_S", str(PLANNER_TIMEOUT_S)), PLANNER_TIMEOUT_S)
+    return _int(get("LLM_TIMEOUT_S", "0"), 0)
+
+
 def model(settings: Settings, json_mode: bool = False, max_tokens: int | None = None, job: str = "tester"):
-    """json_mode asks the server for a syntactically valid JSON object (vLLM supports it). LLM_JSON_MODE=0 turns it off."""
+    """json_mode asks the server for a syntactically valid JSON object (vLLM supports it). LLM_JSON_MODE=0 turns it off.
+    The planner job fails fast: a per-call timeout and no retries inside LiteLLM or the OpenAI client (each hides
+    more requests: 20 against one 504 before), so a dead gateway costs 2 requests; reliability.with_retries makes
+    the one retry, with a pause."""
     from google.adk.models.lite_llm import LiteLlm
     from ..user_settings import get
     extra = {"max_tokens": max_tokens or int(get("LLM_MAX_TOKENS", "8192"))}   # the server's default is only 512
     if json_mode and get("LLM_JSON_MODE", "1") != "0":
         extra["response_format"] = {"type": "json_object"}
     nr = _int(get("LLM_NUM_RETRIES", "2"), 2)      # LiteLLM -> OpenAI client retries (connection, 429, 5xx) for short blips
+    fast = job == "planner"
+    if fast:
+        nr = 0
+        extra["max_retries"] = 0                    # the OpenAI client's own hidden retries (2 by default) multiply requests
     if nr > 0:
         extra["num_retries"] = nr
         extra["retry_policy"] = no_retry_policy()
+    t = timeout_s(job)
+    if t > 0:
+        extra["timeout"] = t
     from ..redact import effective_api_key
     base, name, key = job_model(settings, job)
     # Placeholder keys (none/null/empty) become a dummy — vLLM often needs no real key.
@@ -82,12 +104,14 @@ def llm_limit_in(e: BaseException) -> bool:
 
 async def run_agent(agent, prompt: str, settings: Settings, state: dict | None = None, app_name: str = "qa-agent",
                     trace_path=None, retry: bool = False, follow_up=None, max_follow_ups: int = 2,
-                    max_llm_calls: int | None = None) -> str:
+                    max_llm_calls: int | None = None, retry_attempts: int | None = None) -> str:
     """Run one agent to completion and return its final text. retry=True only for agents without side
-    effects (planner, reviewer, judge); testers are never replayed automatically."""
+    effects (planner, reviewer, judge); testers are never replayed automatically. retry_attempts caps the tries
+    (default: with_retries' own)."""
     if retry:
         from ..reliability import with_retries
-        return await with_retries(lambda: run_agent(agent, prompt, settings, state, app_name, trace_path, False))
+        kw = {"attempts": retry_attempts} if retry_attempts else {}
+        return await with_retries(lambda: run_agent(agent, prompt, settings, state, app_name, trace_path, False), **kw)
     global _sem
     from google.adk.agents.run_config import RunConfig
     from google.adk.runners import Runner
@@ -154,32 +178,71 @@ def repair_json(raw: str) -> str:
 
 
 async def run_json(agent, prompt: str, settings: Settings, *, validate=None, label: str = "llm",
-                   raw_dir=None, trace_path=None, attempts: int = 3):
+                   raw_dir=None, trace_path=None, attempts: int = 3, call_attempts: int | None = None,
+                   plain_agent=None, status=None):
     """Run an agent that must answer with JSON. On a parse or validation error the raw reply is saved
-    (masked) and the model is asked to correct it, up to `attempts` times. Returns validate(data) or data."""
+    (masked) and the model is asked to correct it, up to `attempts` times. Returns validate(data) or data.
+
+    plain_agent (a function returning the same agent without JSON mode) switches on the fail-fast rules for an empty
+    `{}` reply: the first one is followed by exactly one retry on the plain agent, a second one stops at once (a third
+    try of the same shape would only cost another wait). status(n, attempts) is printed before each try; call_attempts
+    caps the transport retries inside one try. For label "planner" every try also leaves a trace record
+    {"author": "planner", "kind": "empty" | "draft" | "invalid"} so the run page can say what the reply was."""
     from pydantic import ValidationError
 
     from ..redact import redact, scrub_secrets
-    ask, last_err = prompt, ""
+    ask, last_err, empties, tries, current = prompt, "", 0, 0, agent
     for n in range(1, attempts + 1):
-        raw = await run_agent(agent, ask, settings, trace_path=trace_path, retry=True)
+        tries = n
+        if status:
+            print(status(n, attempts), flush=True)
+        raw = await run_agent(current, ask, settings, trace_path=trace_path, retry=True, retry_attempts=call_attempts)
+        kind = "invalid"
         try:
             data = extract_json(raw)
             if data == {} and validate:
+                kind = "empty"
                 raise ValueError("the reply was an empty object {}; fill in every field of the schema")
-            return validate(data) if validate else data
+            out = validate(data) if validate else data
+            if label == "planner":
+                trace_note(trace_path, label, "draft", attempt=n, of=attempts)
+            return out
         except (json.JSONDecodeError, ValidationError, ValueError, TypeError) as e:
             last_err = str(e).splitlines()[0][:300] if isinstance(e, json.JSONDecodeError) else str(e)[:1500]
             if isinstance(e, json.JSONDecodeError) and _cut_off(raw):
                 last_err += " - the reply looks cut off; keep it shorter (short step texts, no extra fields)"
+            gives_up = kind == "empty" and plain_agent is not None and empties + 1 >= 2
+            if label == "planner":
+                trace_note(trace_path, label, kind, attempt=n, of=attempts, retry=n < attempts and not gives_up)
             if raw_dir:
                 from pathlib import Path
                 Path(raw_dir).mkdir(parents=True, exist_ok=True)
                 (Path(raw_dir) / f"{label}_raw_{n}.txt").write_text(scrub_secrets(redact(raw or "")))
+            if kind == "empty" and plain_agent is not None:
+                empties += 1
+                if gives_up:
+                    break                       # {} twice, once without JSON mode: asking again changes nothing
+                current = plain_agent()         # some servers answer {} to any prompt while response_format is set
             ask = (f"{prompt}\n\nYour previous reply could not be used: {last_err}\n"
                    f"Previous reply:\n{(raw or '')[:20000]}\n\nReply again with ONLY the corrected JSON object, nothing else.")
     where = f" Raw replies are in {raw_dir}." if raw_dir else ""
-    raise LLMOutputError(f"{label}: the model returned unusable JSON {attempts} times ({last_err}).{where}")
+    times = f"{tries} times" if tries > 1 else "once"
+    raise LLMOutputError(f"{label}: the model returned unusable JSON {times} ({last_err}).{where}")
+
+
+def trace_note(path, author: str, kind: str, **extra) -> None:
+    """One line in trace.jsonl about what a model reply turned out to be (the raw reply is its own line). Never raises."""
+    if not path:
+        return
+    try:
+        from datetime import datetime
+
+        from ..redact import redact, scrub_secrets
+        rec = {"at": datetime.now().isoformat(timespec="seconds"), "author": author, "kind": kind, **extra}
+        with open(path, "a") as f:
+            f.write(scrub_secrets(redact(json.dumps(rec, default=str))) + "\n")
+    except Exception:  # noqa: BLE001 - a note must never break a run
+        pass
 
 
 import contextvars

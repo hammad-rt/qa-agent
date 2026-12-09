@@ -65,7 +65,9 @@ class QaPassOn71(unittest.TestCase):
         self.assertIn("e.key==='ArrowDown'||e.key==='ArrowUp'", SCRIPTS)
 
     def test_phone_home_has_a_main_landmark(self):                            # UI-30
-        self.assertIn("a.setAttribute('role','main')", SCRIPTS)
+        self.assertIn("w.setAttribute('role','main')", SCRIPTS)                # UI-32: on the wrapper, not the <aside>
+        self.assertIn("a.setAttribute('role','none')", SCRIPTS)
+        self.assertIn('<aside id="sideCol" aria-label="New run and runs"><div id="sideMain"', INDEX)
 
     def test_start_busy_keeps_focus(self):                                    # UI-11
         start = SCRIPTS[SCRIPTS.index("async function start(dry)"):SCRIPTS.index("async function rerun(")]

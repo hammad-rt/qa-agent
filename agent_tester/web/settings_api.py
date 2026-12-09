@@ -84,7 +84,7 @@ def save_settings(body: dict) -> dict:
     try:
         U.save(updates, remove=[k for k in (body.get("reset") or []) if isinstance(k, str)])
     except U.SettingsError as e:
-        return {"error": str(e)}
+        return {"error": str(e), "field": e.key}                 # the page puts the message on that field
     return {"ok": True, **get_settings()}
 
 

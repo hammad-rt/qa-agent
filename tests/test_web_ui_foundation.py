@@ -93,8 +93,8 @@ class A11y(unittest.TestCase):
         self.assertIn('class="skip" href="#mainContent"', INDEX)
         self.assertIn('<header class="topbar">', INDEX)
         self.assertIn('<nav class="topnav" aria-label="Main">', INDEX)
-        self.assertEqual(INDEX.count('role="tabpanel"'), 7)
-        self.assertEqual(INDEX.count('role="tab" aria-controls='), 7)
+        self.assertEqual(INDEX.count('role="tabpanel"'), 5)   # Knowledge and Memory became views in PR 6
+        self.assertEqual(INDEX.count('role="tab" aria-controls='), 5)
         self.assertIn("ArrowRight", SCRIPTS)
         self.assertIn('<dialog id="zoom"', INDEX)
         self.assertIn('class="thumb"', SCRIPTS)

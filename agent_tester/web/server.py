@@ -257,6 +257,31 @@ def knowledge() -> list[dict]:
                     "facts": ff.read_text() if ff.is_file() else "",
                     "updated": lf.stat().st_mtime if lf.is_file() else None})
     return out
+def packs_view() -> list[dict]:
+    """Packs and their environments for the read-only Settings section: names, project ids, app addresses and
+    account role names. Never usernames, password env names or anything else from an account entry."""
+    import yaml
+    out = []
+    for p in sorted(PACKS.iterdir()) if PACKS.exists() else []:
+        if p.name.startswith("_") or not (p / "pack.yaml").exists():
+            continue
+        try:
+            cfg = yaml.safe_load((p / "pack.yaml").read_text()) or {}
+        except Exception:  # noqa: BLE001 - one broken pack must not hide the others
+            out.append({"slug": p.name, "name": p.name, "error": "pack.yaml could not be read", "apps": []})
+            continue
+        apps = []
+        for name, a in (cfg.get("apps") or {}).items():
+            a = a if isinstance(a, dict) else {}
+            apps.append({"name": str(name), "label": str(a.get("label") or name),
+                         "envs": {str(k): str(v) for k, v in (a.get("envs") or {}).items() if v},
+                         "accounts": sorted(str(k) for k in (a.get("accounts") or {}))})
+        out.append({"slug": str(cfg.get("slug") or p.name), "name": str(cfg.get("name") or p.name),
+                    "redmine_projects": [str(x) for x in (cfg.get("redmine") or {}).get("project_ids") or []],
+                    "jira_keys": [str(x) for x in (cfg.get("jira") or {}).get("project_keys") or []], "apps": apps})
+    return out
+
+
 STATIC = Path(__file__).with_name("index.html")
 # Files the page loads besides itself. An allowlist, so no path from the URL ever reaches the filesystem.
 # astryx-theme.css: the Astryx neutral theme tokens (MIT, Meta Platforms, Inc.; see static/ASTRYX-LICENSE).
@@ -815,6 +840,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(200, knowledge())
             if parts == ["api", "memory"]:
                 return self._send(200, memory_list())
+            if parts == ["api", "packs"]:
+                return self._send(200, packs_view())
             if parts == ["api", "settings"]:
                 return self._send(200, settings_api.get_settings())
             if parts == ["api", "jira", "oauth", "status"]:

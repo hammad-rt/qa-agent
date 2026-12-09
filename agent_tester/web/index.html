@@ -12,7 +12,7 @@
 --bg:var(--color-background-body,#1b1b1b);--panel:var(--color-background-surface,#262626);--panel2:var(--color-background-gray,#303030);
 --raise:var(--color-overlay-pressed,#ffffff1a);--hover:var(--color-overlay-hover,#ffffff0d);--well:var(--color-background-card,#1b1b1b);
 --line:var(--color-border,#ffffff1a);--line2:var(--color-border-emphasized,#525252);--ctl:var(--color-border-control,#777777);
---text:var(--color-text-primary,#ffffff);--mute:var(--color-text-secondary,#9e9e9e);--dis:var(--color-text-disabled,#525252);
+--text:var(--color-text-primary,#ffffff);--mute:var(--color-text-secondary,#9e9e9e);--mute-on-blue:#cfd6e0;--dis:var(--color-text-disabled,#525252);
 --acc:var(--color-accent,#f1f1f1);--acc-ink:var(--color-on-accent,#111111);--focus:var(--color-info,#6d9cfe);--link:var(--color-text-info,#a1caff);
 --ok:var(--color-text-green,#90ca90);--ok-bg:var(--color-background-green,#2b422b);--ok-line:var(--color-border-green,#6ab26b);
 --bad:var(--color-text-red,#ffaea7);--bad-bg:var(--color-background-red,#5b2b28);--bad-line:var(--color-border-red,#fa6762);
@@ -151,7 +151,7 @@ label.chk:hover,.toolbar label:hover{color:var(--text);background:var(--hover)}
 input[type=checkbox]{width:18px;height:18px;accent-color:var(--acc);cursor:pointer;padding:0;margin:0;flex:0 0 auto}
 .ev.compact{border-color:var(--warn-line)}.ev.compact summary{cursor:pointer}.pbox{white-space:pre-wrap;overflow-wrap:anywhere;background:var(--well);border:1px solid var(--line);border-radius:var(--r-in);padding:8px;font:12px var(--mono);max-height:280px;overflow:auto;margin:6px 0}.ledgerBox{border-left:2px solid var(--line2);margin:8px 0 4px 6px;padding:4px 12px;font-size:13px}.ledgerBox summary{cursor:pointer;color:var(--mute)}
 .ev.read{opacity:.65}.hideReads .ev.read{display:none}
-.kn h3{font-size:14px;margin:16px 0 6px;color:var(--text)}.kn ul{margin:0 0 8px 18px;padding:0}.kn li{margin:4px 0;overflow-wrap:anywhere}
+.kn h3,.kn h4{font-size:14px;margin:16px 0 6px;color:var(--text)}.kn ul{margin:0 0 8px 18px;padding:0}.kn li{margin:4px 0;overflow-wrap:anywhere}
 .kn .new{color:var(--ok);padding:0;border:0;display:list-item}.kn textarea{width:100%;min-height:420px;font:12.5px/1.5 var(--mono)}
 .kn .bar{display:flex;gap:8px;align-items:center;margin-bottom:8px;height:auto;background:none;overflow:visible;flex-wrap:wrap}.kn details{margin-top:14px}
 .kn pre{white-space:pre-wrap;overflow-wrap:anywhere}
@@ -195,7 +195,20 @@ button[aria-disabled=true]{opacity:.6;cursor:not-allowed}
 .fld{display:grid;gap:5px;min-width:0}.fld label{font-size:12.5px;color:var(--mute);display:flex;gap:8px;align-items:center;flex-wrap:wrap}
 .fld .src{margin-left:auto;font-size:11px;padding:0 7px;border-radius:999px;background:var(--panel2);color:var(--mute);border:1px solid var(--line)}
 .fld .src.saved{background:var(--run-bg);color:var(--run)}.fld .src.env{background:var(--warn-bg);color:var(--warn)}
-.fld .hint{font-size:12px;color:var(--mute)}.fld .reset{font-size:12px;color:var(--mute);cursor:pointer;background:none;border:0;padding:0 4px;min-height:24px;min-width:24px;text-decoration:underline}.fld .reset:hover{color:var(--text)}
+.fld .hint{font-size:12px;color:var(--mute)}.fld .reset{font-size:12px;color:var(--mute);cursor:pointer;background:none;border:0;padding:0 8px;min-height:44px;min-width:44px;margin:-12px 0;text-decoration:underline}
+/* PR 6: field errors, secret chip, packs, Knowledge / Memory views, first run */
+.ferr{font-size:12.5px;color:var(--bad);display:flex;gap:6px;align-items:flex-start}.ferr::before{content:"!";font-weight:700}
+.sec input[aria-invalid=true],.sec select[aria-invalid=true],textarea[aria-invalid=true]{border-color:var(--bad);box-shadow:0 0 0 1px var(--bad)}
+.chip{font-size:11px;padding:0 7px;border-radius:999px;border:1px solid var(--line2);color:var(--text);background:var(--panel2)}
+.pk{display:grid;gap:8px}.pk+.pk{border-top:1px solid var(--line);padding-top:12px}.pkh{display:flex;gap:8px;align-items:center;flex-wrap:wrap}.pk table{width:100%;font-size:13px}.pk code{overflow-wrap:anywhere}
+.libbody{flex:1;min-height:0;overflow:auto;padding:18px 22px 40px}
+.seg{display:inline-flex;flex-wrap:wrap;gap:0;border:1px solid var(--line2);border-radius:var(--r-sm);overflow:hidden;margin-bottom:14px}
+.seg button{border:0;border-radius:0;background:transparent;min-height:38px;padding:6px 12px;color:var(--mute)}.seg button+button{border-left:1px solid var(--line2)}
+.seg button:hover{background:var(--hover);color:var(--text)}.seg button[aria-pressed=true]{background:var(--acc);color:var(--acc-ink)}.seg .n{opacity:.75;margin-left:4px}
+.firststeps{margin:0 0 16px;padding-left:20px;display:grid;gap:6px;font-size:14px;max-width:640px}
+body.no-run #mainContent .tabwrap,body.no-run #guideRow,body.no-run #stepper{display:none}
+.jc .mute,.jc .res.mute,.jc summary,.jc details,.appr .mute{color:var(--mute-on-blue)}
+.jfb>summary:hover,.jc summary:hover,.kn summary:hover{background:var(--hover);color:var(--text)}.jc summary{cursor:pointer;border-radius:var(--r-in)}.fld .reset:hover{color:var(--text)}
 .two,.three{display:grid;grid-template-columns:1fr 1fr;gap:12px;align-items:start}.three{grid-template-columns:repeat(3,minmax(0,1fr))}
 .sec input:not([type=checkbox]),.sec select{width:100%;min-height:38px}
 .sec input.secretin{font-family:var(--mono)}
@@ -236,7 +249,9 @@ body[data-view=home] #mainContent>:not(#homePane){display:none}body[data-view=ho
  body{height:auto;min-height:100vh;overflow:visible}
  .shell{flex-direction:column;flex:1 0 auto}
  aside{width:100%;flex:0 0 auto;border-right:0;overflow:visible}
- body[data-view=run] aside,body[data-view=settings] aside{display:none}
+ body[data-view=run] aside,body[data-view=settings] aside,body[data-view=know] aside,body[data-view=mem] aside{display:none}
+ .libbody{overflow:visible;padding:16px}.seg button{min-height:44px}
+ #setMain>.head{position:sticky;top:0;z-index:15;box-shadow:0 6px 12px rgba(0,0,0,.35)}
  body[data-view=home] #mainContent{display:none}
  #mainContent .pane{overflow:visible;min-height:60vh}
  .set-wrap{flex-direction:column}.snav{flex:0 0 auto;display:flex;flex-wrap:wrap;gap:4px;border-right:0;border-bottom:1px solid var(--line);overflow:visible}.set-body{overflow:visible;padding:16px}
@@ -271,8 +286,8 @@ body[data-view=home] #mainContent>:not(#homePane){display:none}body[data-view=ho
   <nav class="topnav" aria-label="Main">
     <button type="button" class="nav-btn" id="navNew" onclick="goNew()">New run</button>
     <button type="button" class="nav-btn" id="navRuns" onclick="goRuns()">Runs</button>
-    <button type="button" class="nav-btn" id="navKnow" onclick="goTab('know')">Knowledge</button>
-    <button type="button" class="nav-btn" id="navMem" onclick="goTab('mem')">Memory</button>
+    <button type="button" class="nav-btn" id="navKnow" onclick="goLib('know')">Knowledge</button>
+    <button type="button" class="nav-btn" id="navMem" onclick="goLib('mem')">Memory</button>
     <button type="button" class="nav-btn side-btn" id="setBtn" aria-pressed="false" onclick="toggleSettings()"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg>Settings</button>
   </nav>
 </header>
@@ -297,12 +312,12 @@ body[data-view=home] #mainContent>:not(#homePane){display:none}body[data-view=ho
   <section id="runsSec" aria-labelledby="runsH"><h2 class="side-h" id="runsH">Runs</h2><div id="runs"></div></section>
 </aside>
 <main id="mainContent" tabindex="-1" aria-label="Run">
-  <section id="homePane" class="homepane" aria-labelledby="homeH"><h2 id="homeH">Which ticket should I test?</h2><p class="mute">Enter a Redmine number or a Jira key under New run and press Fetch ticket. I read the ticket and its related tickets first. Nothing starts until you press Start run or Plan only.</p><div id="homeCardSlot"></div></section>
+  <section id="homePane" class="homepane" aria-labelledby="homeH"><h2 id="homeH">Which ticket should I test?</h2><p class="mute">Enter a Redmine number or a Jira key under New run and press Fetch ticket. I read the ticket and its related tickets first. Nothing starts until you press Start run or Plan only.</p><ol id="firstSteps" class="firststeps" hidden><li><b>Fetch a ticket.</b> Type a Redmine number or a Jira key under New run.</li><li><b>Check the plan.</b> I draft the test cases and ask before anything runs.</li><li><b>Watch the run.</b> Questions show at the top of the run; the report comes at the end.</li></ol><p id="firstSet" class="mute" hidden>First time here? Check the model server and your tracker in <a href="#settings" onclick="event.preventDefault();toggleSettings()">Settings</a>.</p><div id="homeCardSlot"></div></section>
   <div class="head"><div><h2 id="title" aria-live="polite">Pick a run or start one</h2><ol id="stepper" class="stepper" aria-label="Progress"></ol><div id="sub" class="mute"></div></div>
     <div class="acts"><button id="execBtn" class="pri" onclick="execPlan()" style="display:none" title="Run the cases of this plan-only draft, with the answers you already gave">Run this plan</button><button id="resumeBtn" onclick="resume()" style="display:none">Resume</button><button id="orphanBtn" onclick="markPaused()" style="display:none" title="The run process is gone. Mark the run paused so it can be resumed.">Mark paused</button><button id="cancelBtn" onclick="cancelRun()" style="display:none" title="Send Stop (Ctrl-C) to the run started in a terminal; it pauses and can be resumed.">Stop run</button><span id="rerunBtns" style="display:none"><button id="rerunAll" onclick="rerun({})" title="Run every case again from the start, same plan">Re-run same plan</button><button id="rerunFailed" onclick="rerun({failed:true})" title="Run again only the cases that did not pass">Re-run not passed</button><button onclick="fresh()" title="Read the ticket again and draft a new plan, then run">Re-plan from ticket</button></span><button id="jiraSendBtn" onclick="sendJira()" style="display:none" title="Add one results comment to the existing Jira issue, after you approve">Send results to Jira</button><button id="stopBtn" class="dan" onclick="stopJob()" style="display:none">Stop</button></div></div>
   <div id="preflightBar" class="preflight-bar" role="status"></div>
   <div id="askPin" class="askpin" role="region" aria-label="Question from the agent"><div id="askBox"></div></div>
-  <div class="tabwrap"><div class="tabs" role="tablist" id="tabBar" aria-label="Run views"><button type="button" class="tab on" id="tab-live" data-p="live" role="tab" aria-controls="live" tabindex="0" aria-selected="true" data-i="live">Live</button><button type="button" class="tab" id="tab-cases" data-p="cases" role="tab" aria-controls="cases" tabindex="-1" aria-selected="false" data-i="list">Cases</button><button type="button" class="tab" id="tab-shots" data-p="shots" role="tab" aria-controls="shots" tabindex="-1" aria-selected="false" data-i="img">Screenshots</button><button type="button" class="tab" id="tab-log" data-p="log" role="tab" aria-controls="log" tabindex="-1" aria-selected="false" data-i="act">Actions</button><button type="button" class="tab" id="tab-report" data-p="report" role="tab" aria-controls="report" tabindex="-1" aria-selected="false" data-i="doc">Report</button><button type="button" class="tab" id="tab-know" data-p="know" role="tab" aria-controls="know" tabindex="-1" aria-selected="false" data-i="book">Knowledge</button><button type="button" class="tab" id="tab-mem" data-p="mem" role="tab" aria-controls="mem" tabindex="-1" aria-selected="false" data-i="db">Memory</button></div></div>
+  <div class="tabwrap"><div class="tabs" role="tablist" id="tabBar" aria-label="Run views"><button type="button" class="tab on" id="tab-live" data-p="live" role="tab" aria-controls="live" tabindex="0" aria-selected="true" data-i="live">Live</button><button type="button" class="tab" id="tab-cases" data-p="cases" role="tab" aria-controls="cases" tabindex="-1" aria-selected="false" data-i="list">Cases</button><button type="button" class="tab" id="tab-shots" data-p="shots" role="tab" aria-controls="shots" tabindex="-1" aria-selected="false" data-i="img">Screenshots</button><button type="button" class="tab" id="tab-log" data-p="log" role="tab" aria-controls="log" tabindex="-1" aria-selected="false" data-i="act">Actions</button><button type="button" class="tab" id="tab-report" data-p="report" role="tab" aria-controls="report" tabindex="-1" aria-selected="false" data-i="doc">Report</button></div></div>
   <div id="queueBox" aria-live="polite"></div>
   <div id="guideRow" class="guide" role="group" aria-label="Guidance for the agent"><div style="flex:1;display:flex;flex-direction:column;gap:4px;min-width:0"><textarea id="guideIn" rows="2" onkeydown="if(event.key=='Enter'&&(event.ctrlKey||event.metaKey))sendGuide()" aria-label="Guidance for the agent" aria-describedby="guideHint" placeholder="Guide the agent, e.g. &quot;the phone field is under Contact details&quot;. No passwords."></textarea><div id="guideHint" class="hint"></div><div id="guideNotes" class="hint" aria-live="polite"></div></div><div style="display:flex;flex-direction:column;gap:6px"><button class="pri" id="guideSend" onclick="sendGuide()">Send to agent</button><span id="guideMsg" class="mute" role="status"></span></div></div>
   <div id="live" class="pane on" role="tabpanel" aria-labelledby="tab-live" tabindex="0">
@@ -310,7 +325,7 @@ body[data-view=home] #mainContent>:not(#homePane){display:none}body[data-view=ho
     <div id="consoleWrap" style="display:none"><div id="planStrip" class="planstrip" role="status" style="display:none"><span id="planStripTxt"></span><span id="planStripT" class="mute"></span><button type="button" class="sm" onclick="stopJob()">Stop</button></div><div class="mute">Agent console</div><pre class="console" id="console"></pre></div>
     <div class="toolbar"><b>Steps</b><label><input type="checkbox" id="showReads" onchange="$('#events').classList.toggle('hideReads',!this.checked)"> show page reads</label><label><input type="checkbox" id="follow" checked> follow live</label></div><div id="events" class="hideReads"><div class="empty">No steps yet.</div></div>
   </div>
-  <div id="cases" class="pane" role="tabpanel" aria-labelledby="tab-cases" tabindex="0"></div><div id="know" class="pane" role="tabpanel" aria-labelledby="tab-know" tabindex="0"></div><div id="mem" class="pane" role="tabpanel" aria-labelledby="tab-mem" tabindex="0"></div>
+  <div id="cases" class="pane" role="tabpanel" aria-labelledby="tab-cases" tabindex="0"></div>
   <div id="shots" class="pane" role="tabpanel" aria-labelledby="tab-shots" tabindex="0"></div>
   <div id="log" class="pane" role="tabpanel" aria-labelledby="tab-log" tabindex="0"></div>
   <div id="report" class="pane" role="tabpanel" aria-labelledby="tab-report" tabindex="0"></div>
@@ -319,6 +334,10 @@ body[data-view=home] #mainContent>:not(#homePane){display:none}body[data-view=ho
   <div class="head"><div><h2>Settings &mdash; applies to all runs</h2><div class="mute">App-wide defaults for your user. Not tied to any run.</div></div>
     <div class="acts"><span id="setCount" class="pill unsaved" style="align-self:center;display:none"></span><span id="setMsg" class="mute" role="status" style="align-self:center"></span><button id="setDiscard" type="button" onclick="setDiscard()">Discard</button><button id="setSave" class="pri" type="button" onclick="setSave()">Save</button></div></div>
   <div class="set-wrap"><nav class="snav" id="snav" aria-label="Settings sections"></nav><div class="set-body" id="setBody"></div></div>
+</main>
+<main id="libMain" style="display:none" tabindex="-1" aria-labelledby="libH">
+  <div class="head"><div><h2 id="libH">Knowledge</h2><div class="mute" id="libSub"></div></div></div>
+  <div class="libbody"><section id="know" aria-label="Knowledge per pack" hidden></section><section id="mem" aria-label="Memory items" hidden></section></div>
 </main>
 </div>
 <div id="staleBar" class="stalebar" role="alert" style="display:none">The web UI server is running older code than this page, so some choices (like &ldquo;Only this ticket&rdquo;) are ignored. When no run is going, stop <code>agent_tester web</code> and start it again.</div>
@@ -407,7 +426,7 @@ function netFail(){netFails++;if(netFails>=3){const b=$('#netBar');if(b)b.hidden
 function netOk(){if(netFails){netFails=0;const b=$('#netBar');if(b)b.hidden=true}}
 async function apiRead(r){const ct=(r.headers.get('content-type')||'').toLowerCase();let j=null;
  if(ct.includes('json')){try{j=await r.json()}catch(e){j=null}}
- if(!r.ok){const er=new Error((j&&typeof j.error=='string'&&j.error)||`Server returned ${r.status} (${r.statusText||HTTP_TXT[r.status]||'error'})`);er.status=r.status;er.connect=!!(j&&j.connect);throw er}
+ if(!r.ok){const er=new Error((j&&typeof j.error=='string'&&j.error)||`Server returned ${r.status} (${r.statusText||HTTP_TXT[r.status]||'error'})`);er.status=r.status;er.connect=!!(j&&j.connect);er.field=j&&typeof j.field=='string'?j.field:null;throw er}
  if(j===null||typeof j!='object'){const er=new Error(`The server sent an unexpected reply (${ct.split(';')[0]||'no content type'}, not JSON). Nothing was changed on this page.`);er.status=r.status;throw er}
  return j}
 async function apiFetch(p,init){let r;try{r=await fetch(p,init)}catch(e){netFail();const er=new Error("Can't reach the qa-agent server. Is agent_tester web still running?");er.network=true;throw er}netOk();return apiRead(r)}
@@ -416,19 +435,25 @@ async function startJob(b){const j=await api('/api/start',b);if(!j||!j.id)throw 
 function placeCard(){const c=$('#ticketCard');if(!c)return;const slot=(!narrow()&&document.body.dataset.view==='home')?$('#homeCardSlot'):$('#asideCardSlot');if(slot&&c.parentElement!==slot)slot.appendChild(c)}
 let hashReady=false;
 function writeHash(){if(!hashReady)return;const t=document.querySelector('#tabBar .tab.on'),v=document.body.dataset.view;
- const h=v==='settings'?'#settings':(v==='run'&&cur)?`#run=${cur}${t&&t.dataset.p!='live'?'&tab='+t.dataset.p:''}`:'';
+ const h=v==='settings'?'#settings':v==='know'?'#knowledge':v==='mem'?'#memory':(v==='run'&&cur)?`#run=${cur}${t&&t.dataset.p!='live'?'&tab='+t.dataset.p:''}`:'';
  if(location.hash!==h)history.replaceState(null,'',h||location.pathname+location.search)}
 // Deep links: #run=<id>&tab=<tab> (UI-14).
-addEventListener('hashchange',()=>{const m=location.hash.match(/run=([\w-]+)/);if(m&&m[1]!==cur)openRun(m[1]);const t=location.hash.match(/tab=(\w+)/);if(t){const b=$('#tab-'+t[1]);if(b)b.click()}});
+addEventListener('hashchange',()=>{if(/^#knowledge/.test(location.hash))return goLib('know');if(/^#memory/.test(location.hash))return goLib('mem');const m=location.hash.match(/run=([\w-]+)/);if(m&&m[1]!==cur)openRun(m[1]);const t=location.hash.match(/tab=(\w+)/);if(t){const b=$('#tab-'+t[1]);if(b)b.click()}});
 function landmarks(){const a=$('#sideCol');if(!a)return;if(narrow()&&document.body.dataset.view==='home')a.setAttribute('role','main');else a.removeAttribute('role')}
-function setView(v){document.body.dataset.view=v;landmarks();if(typeof job!='undefined')askNoteShow(job);setTimeout(()=>{placeCard();writeHash();if(typeof guideShow=='function')guideShow()});const m={home:'navNew',run:null,settings:'setBtn'};
+function setView(v){document.body.dataset.view=v;const lib=v==='know'||v==='mem',lm=$('#libMain'),mc=$('#mainContent');
+ if(lm){lm.style.display=lib?'':'none';$('#know').hidden=v!=='know';$('#mem').hidden=v!=='mem';$('#libH').textContent=v==='mem'?'Memory':'Knowledge';
+  $('#libSub').textContent=v==='mem'?'Notes the agent keeps between runs. Proposed ones wait for your approval before runs use them.':'What the agent learned about each app (learned.md), and the hand-written facts. Edits apply to the next run.'}
+ if(mc&&(lib||v==='home'||v==='run'))mc.style.display=lib?'none':'';if(lib&&$('#setMain'))$('#setMain').style.display='none';
+ try{document.body.classList.toggle('no-run',!cur)}catch(e){}landmarks();if(typeof job!='undefined')askNoteShow(job);setTimeout(()=>{placeCard();writeHash();if(typeof guideShow=='function')guideShow()});const m={home:'navNew',run:null,settings:'setBtn',know:'navKnow',mem:'navMem'};
  document.querySelectorAll('.topnav .nav-btn').forEach(b=>b.removeAttribute('aria-current'));const k=m[v];if(k&&$('#'+k))$('#'+k).setAttribute('aria-current','page')}
 function narrow(){return matchMedia('(max-width:1023px)').matches}
 matchMedia('(max-width:1023px)').addEventListener('change',()=>{placeCard();landmarks()});
 async function goNew(){if(typeof SET!='undefined'&&SET.open&&!(await leaveSettings()))return;setView('home');const t=$('#task');if(t){t.focus({preventScroll:true});t.scrollIntoView({block:'center'})}}
 async function goRuns(){if(typeof SET!='undefined'&&SET.open&&!(await leaveSettings()))return;setView('home');if(narrow())$('#runsSec').scrollIntoView({block:'start'});const f=$('#runs .run');if(f)f.focus({preventScroll:!narrow()});$('#navRuns').setAttribute('aria-current','page');$('#navNew').removeAttribute('aria-current')}
-async function goTab(p){if(typeof SET!='undefined'&&SET.open&&!(await leaveSettings()))return;setView('run');const t=$('#tab-'+p);if(t){t.click();t.focus()}document.querySelectorAll('.topnav .nav-btn').forEach(b=>b.removeAttribute('aria-current'));const n={know:'navKnow',mem:'navMem'}[p];if(n)$('#'+n).setAttribute('aria-current','page')}
-function skipTo(e){e.preventDefault();const m=document.body.dataset.view==='settings'?$('#setMain'):document.body.dataset.view==='home'&&narrow()?$('#newRun'):$('#mainContent');if(m){if(!m.hasAttribute('tabindex'))m.tabIndex=-1;m.focus()}}
+// Knowledge and Memory are their own views (not run tabs).
+async function goLib(p){if(typeof SET!='undefined'&&SET.open&&!(await leaveSettings()))return;setView(p);(p==='know'?loadKnow:loadMem)();const h=$('#libH');if(h){h.tabIndex=-1;h.focus({preventScroll:true})}if(narrow())window.scrollTo(0,0)}
+async function goTab(p){if(p==='know'||p==='mem')return goLib(p);if(typeof SET!='undefined'&&SET.open&&!(await leaveSettings()))return;setView('run');const t=$('#tab-'+p);if(t){t.click();t.focus()}document.querySelectorAll('.topnav .nav-btn').forEach(b=>b.removeAttribute('aria-current'));const n={know:'navKnow',mem:'navMem'}[p];if(n)$('#'+n).setAttribute('aria-current','page')}
+function skipTo(e){e.preventDefault();const vv=document.body.dataset.view;const m=vv==='settings'?$('#setMain'):(vv==='know'||vv==='mem')?$('#libMain'):document.body.dataset.view==='home'&&narrow()?$('#newRun'):$('#mainContent');if(m){if(!m.hasAttribute('tabindex'))m.tabIndex=-1;m.focus()}}
 let cur=null, followed=null, job=null, traceNext=0, outLen=0, lastDetail=null, jobOut='', jobBase='', savedCon={};
 async function baseFor(id){try{return (await api(`/api/runs/${id}/console`)).text||''}catch(e){return ''}}
 // The console belongs to the selected run: the live job's output while it runs, otherwise what was saved in
@@ -465,10 +490,13 @@ function runFocusKey(){const a=document.activeElement;if(!a||!$('#runs').contain
  return {id,cls:a.classList.contains('rmore')?'.rmore':a.classList.contains('rsel')?'.rsel':a.getAttribute('role')=='menuitem'?'.rmore':'.ropen',el:a}}
 function runFocusRestore(k){if(!k||document.contains(k.el)&&k.el===document.activeElement)return;const b=document.querySelector(`.run[data-id="${CSS.escape(k.id)}"] ${k.cls}`);
  if(focusable(b))b.focus({preventScroll:true});else{const n=document.querySelector('#runs .ropen');if(n)n.focus({preventScroll:true})}}
+// First run: no runs yet. The home pane says how to start and the ticket field gets focus once.
+function firstRun(on){document.body.classList.toggle('first-run',on);const h=$('#homeH');if(h)h.textContent=on?'Fetch a ticket to start':'Which ticket should I test?';
+ $('#firstSteps').hidden=!on;$('#firstSet').hidden=!on;if(on&&!firstRun.done&&document.body.dataset.view==='home'&&(document.activeElement===document.body||!document.activeElement)){firstRun.done=true;$('#task').focus({preventScroll:true})}}
 async function loadRuns(){try{const rs=await api('/api/runs');const ids=new Set(rs.map(r=>r.id));sel=new Set([...sel].filter(x=>ids.has(x)));
  const bar=`<div class="runbar"><label class="chk"><input type="checkbox" ${rs.length&&sel.size==rs.length?'checked':''} onchange="selAll(this.checked)"> select all</label><span style="flex:1"></span>${sel.size?`<button class="dan sm" onclick="delSel()">${ic('trash')}Delete ${sel.size}</button>`:''}</div>`;
  window._runs=rs;const fk=runFocusKey();
- setHTML('#runs',(rs.length?bar:'')+rs.map(runCardHtml).join('')||'<div class="empty">No runs yet. Fetch a ticket above to start one.</div>');runFocusRestore(fk)}
+ firstRun(!rs.length);setHTML('#runs',(rs.length?bar:'')+rs.map(runCardHtml).join('')||'<div class="empty">No runs yet. Fetch a ticket above to start one.</div>');runFocusRestore(fk)}
  catch(e){setHTML('#runs',`<div class="empty err" role="alert"><span>Couldn't load the runs: ${esc(e.message||e)}</span><button type="button" class="sm" onclick="loadRuns()">Retry</button></div>`)}}
 function openRun(id){setView('run');setTimeout(writeHash);if(cur!==id){cur=id;showConsole();traceNext=0;blocks=[];openBlock=null;$('#events').innerHTML='';}loadRuns();refresh()}
 function headedOpt(){return!!($('#headed')&&$('#headed').checked)}
@@ -662,7 +690,7 @@ function cliPrompt(p){const box=$('#askBox');if(job&&job.running&&job.waiting)re
  box.innerHTML=`<div class="ask"><b class="askh">${ic('alert')}Waiting for your answer</b><span class="askq">${esc(p.prompt)}</span><input id="ans" type="${p.secret?'password':'text'}" autocomplete="off" placeholder="Type an answer here or in the terminal" onkeydown="if(event.key=='Enter')answerCli('${esc(p.id)}')"><button class="pri" onclick="answerCli('${esc(p.id)}')">Send</button></div>`}
 let answeredCli='';
 async function answerCli(id){const i=$('#ans');try{await api(`/api/runs/${cur}/answer`,{id,text:i?i.value:''});answeredCli=id}catch(e){if(e.status==409){answeredCli=id;toast('Already answered.')}else{toastErr(e,'Not sent: ');return}}$('#askBox').innerHTML='';$('#askBox').dataset.p='';refresh()}
-async function refresh(){if(!cur)return;let d;
+async function refresh(){document.body.classList.toggle('no-run',!cur);if(!cur)return;let d;
  try{d=await api(`/api/runs/${cur}`)}catch(e){return}
  cliPrompt(d.prompt);lastPlan=d.plan;picked=(d.mode||{}).cases||null;lastResults=d.results||{};
  try{const s=d.summary;curLive=s.status=='running';guideShow();setHTML('#title',`#${esc(s.task)}${s.env?' on '+esc(s.env):''} <span class="pill ${s.status}">${esc(stLabel(s.status,s.phase))}</span>`);
@@ -729,19 +757,26 @@ async function checkStale(){let st=false;try{st=(await api('/api/version')).stal
 (async()=>{try{const js=await api('/api/jobs');job=js.find(j=>j.running)||null}catch(e){}pollJob();loadRuns()})();
 $('#live').addEventListener('scroll',e=>e.target._stick=nearBottom(e.target));setInterval(pollJob,1000);setInterval(refresh,2000);setInterval(loadRuns,5000);
 
-let know=[],knowEdit=null;
+// Knowledge: one draft per pack, kept while you switch views or the list reloads; leaving the page warns (UI-13).
+let know=[],knowEdit=null,knowDraft={};
+function knowDirty(){if(knowEdit==null||knowDraft[knowEdit]==null)return false;const k=know.find(x=>x.pack===knowEdit);return !k||knowDraft[knowEdit]!==k.learned}
 async function loadKnow(){try{know=await api('/api/knowledge');if(!Array.isArray(know))throw new Error('The server sent an unexpected reply.')}catch(e){know=[];$('#know').innerHTML=`<div class="empty err" role="alert"><span>Couldn't load Knowledge: ${esc(e.message||e)}</span><button type="button" class="sm" onclick="loadKnow()">Retry</button></div>`;return}drawKnow()}
+function knowHead(h){const i=h.lastIndexOf(':');return i<0?{area:h.trim(),app:''}:{area:h.slice(0,i).trim(),app:h.slice(i+1).trim()}}
+function knowStart(i){const k=know[i];if(!k)return;knowEdit=k.pack;if(knowDraft[k.pack]==null)knowDraft[k.pack]=k.learned||'';drawKnow();const t=$('#knowText');if(t)t.focus()}
+async function knowCancel(){if(knowDirty()&&!await confirmDialog({title:'Discard this draft?',body:'Your unsaved changes to learned.md are lost.',confirmLabel:'Discard',cancelLabel:'Keep editing',danger:true}))return;
+ delete knowDraft[knowEdit];knowEdit=null;drawKnow()}
+function knowInput(t){knowDraft[knowEdit]=t.value;const p=$('#knowPill');if(p)p.hidden=!knowDirty()}
 function drawKnow(){const today=new Date().toISOString().slice(0,10);
- $('#know').innerHTML=know.map((k,i)=>{
-  const head=`<div class="bar"><h2 style="margin:0">${esc(k.pack)}</h2><span class="mute">${k.updated?'updated '+new Date(k.updated*1000).toLocaleString():'nothing learned yet'}</span>
-   <span style="flex:1"></span>${knowEdit===i?`<button class="pri" onclick="saveKnow(${i})">Save</button><button onclick="knowEdit=null;drawKnow()">Cancel</button>`:`<button onclick="knowEdit=${i};drawKnow()">Edit</button>`}</div>`;
-  if(knowEdit===i)return `<div class="kn">${head}<textarea id="knowText">${esc(k.learned)}</textarea></div>`;
+ $('#know').innerHTML=know.map((k,i)=>{const ed=knowEdit===k.pack;
+  const head=`<div class="bar"><h3 style="margin:0;font-size:16px">${esc(k.pack)}</h3><span class="mute">${k.updated?'updated '+new Date(k.updated*1000).toLocaleString():'nothing learned yet'}</span>${ed?`<span id="knowPill" class="pill unsaved" ${knowDirty()?'':'hidden'}>Unsaved draft</span>`:''}
+   <span style="flex:1"></span>${ed?`<button type="button" class="pri" onclick="saveKnow()">Save</button><button type="button" onclick="knowCancel()">Cancel</button>`:`<button type="button" onclick="knowStart(${i})">Edit</button>`}</div>`;
+  if(ed)return `<div class="kn">${head}<textarea id="knowText" aria-label="learned.md for ${esc(k.pack)}" oninput="knowInput(this)">${esc(knowDraft[k.pack]??k.learned)}</textarea></div>`;
   const secs=[];let cur=null;for(const ln of (k.learned||'').split('\n')){if(ln.startsWith('## ')){cur={h:ln.slice(3),items:[]};secs.push(cur)}else if(cur&&ln.startsWith('- '))cur.items.push(ln.slice(2))}
-  const body=secs.length?secs.map(s=>{const [area,app]=[s.h.slice(0,s.h.lastIndexOf(':')),s.h.slice(s.h.lastIndexOf(':')+1)];
-    return `<h3>${esc(area.replace(/_/g,' '))} <span class="mute">on ${esc(app)}</span></h3><ul>${s.items.map(t=>`<li class="${t.includes(today)?'new':''}">${esc(t)}</li>`).join('')}</ul>`}).join(''):'<div class="mute">Nothing learned yet. Routes and discovery notes appear here after a run.</div>';
-  return `<div class="kn">${head}${body}<details><summary class="mute">Hand-written facts (facts.md, read-only)</summary><pre style="white-space:pre-wrap">${esc(k.facts)}</pre></details></div>`}).join('<hr>')||'<div class="mute">No packs found.</div>'}
-async function saveKnow(i){try{await api('/api/knowledge',{pack:know[i].pack,learned:$('#knowText').value});knowEdit=null;await loadKnow();toast('Knowledge saved.','ok')}catch(e){toastErr(e,'Not saved: ')}}
-document.querySelectorAll('.tab').forEach(t=>{if(t.dataset.p==='know')t.addEventListener('click',loadKnow)});
+  const body=secs.length?secs.map(s=>{const {area,app}=knowHead(s.h);
+    return `<h4>${esc(area.replace(/_/g,' '))}${app?` <span class="mute">on ${esc(app)}</span>`:''}</h4><ul>${s.items.map(t=>`<li class="${t.includes(today)?'new':''}">${esc(t)}</li>`).join('')}</ul>`}).join(''):'<div class="mute">Nothing learned yet. Routes and discovery notes appear here after a run.</div>';
+  return `<div class="kn">${head}${body}<details><summary class="mute">Hand-written facts (facts.md, read-only)</summary><pre style="white-space:pre-wrap">${esc(k.facts)}</pre></details></div>`}).join('<hr>')||'<div class="empty">No packs found. Create one with <code>python -m agent_tester onboard &lt;project&gt;</code>.</div>'}
+async function saveKnow(){const k=knowEdit;if(k==null)return;try{await api('/api/knowledge',{pack:k,learned:knowDraft[k]??''});delete knowDraft[k];knowEdit=null;await loadKnow();toast('Knowledge saved.','ok')}catch(e){toastErr(e,'Not saved: ')}}
+addEventListener('beforeunload',e=>{if(knowDirty()){e.preventDefault();e.returnValue=''}});
 function togSel(id,on){on?sel.add(id):sel.delete(id);loadRuns()}
 function selAll(on){sel=on?new Set((window._runs||[]).map(r=>r.id)):new Set();loadRuns()}
 async function delSel(){if(!await confirmDialog({title:`Delete ${sel.size} run${sel.size==1?'':'s'}?`,body:`Delete ${sel.size} run(s) with their screenshots and reports? This can't be undone.`,confirmLabel:`Delete ${sel.size}`,danger:true}))return;
@@ -755,18 +790,19 @@ let mems=[],memEdit=null,memFilter='all';
 async function loadMem(){try{mems=await api('/api/memory');if(!Array.isArray(mems))throw new Error('The server sent an unexpected reply.')}catch(e){mems=[];$('#mem').innerHTML=`<div class="empty err" role="alert"><span>Couldn't load memory: ${esc(e.message||e)}</span><button type="button" class="sm" onclick="loadMem()">Retry</button></div>`;return}drawMem()}
 function drawMem(){const st=['all','proposed','active','needs_recheck','retired'];
  const list=mems.filter(m=>memFilter=='all'||m.status==memFilter);
- $('#mem').innerHTML=`<div class="mfil">${st.map(s=>`<button class="sm ${memFilter==s?'pri':''}" onclick="memFilter='${s}';drawMem()">${s.replace('_',' ')} (${s=='all'?mems.length:mems.filter(m=>m.status==s).length})</button>`).join('')}</div>`+
+ $('#mem').innerHTML=`<div class="seg" role="group" aria-label="Show memories by status">${st.map(s=>`<button type="button" aria-pressed="${memFilter==s?'true':'false'}" onclick="memFilter='${s}';drawMem()">${s.replace('_',' ')}<span class="n">${s=='all'?mems.length:mems.filter(m=>m.status==s).length}</span></button>`).join('')}</div>`+
  (list.map(m=>`<div class="mem"><div><span class="pill">${esc(m.kind)}</span> <span class="pill ${m.status=='active'?'PASS':m.status=='proposed'?'running':m.status=='retired'?'':'FAIL'}">${esc(m.status)}</span> <span class="mute">#${m.id}${m.area?' · '+esc(m.area):''} · ${esc(m.scope)} · used ok ${m.success_count}, failed ${m.failure_count}</span></div>
-  ${memEdit===m.id?`<textarea id="memText">${esc(m.text)}</textarea>`:`<div style="margin-top:4px">${esc(m.text)}</div>`}
+  ${memEdit===m.id?`<textarea id="memText" aria-label="Memory text" aria-describedby="memErr">${esc(m.text)}</textarea><div id="memErr" class="ferr" role="alert" hidden></div>`:`<div style="margin-top:4px">${esc(m.text)}</div>`}
   <div class="acts">${memEdit===m.id?`<button class="sm pri" onclick="memDo(${m.id},'edit')">Save</button><button class="sm" onclick="memEdit=null;drawMem()">Cancel</button>`:
    `${m.status=='proposed'?`<button class="sm pri" onclick="memDo(${m.id},'approve')">Approve</button><button class="sm" onclick="memDo(${m.id},'reject')">Reject</button>`:''}
     ${m.status=='active'||m.status=='needs_recheck'?`<button class="sm" onclick="memDo(${m.id},'retire')">Retire</button>`:''}
     ${m.status=='retired'?`<button class="sm" onclick="memDo(${m.id},'restore')">Restore</button>`:''}
     <button class="sm" onclick="memEdit=${m.id};drawMem()">Edit</button><button class="sm dan" onclick="memDo(${m.id},'delete')">Delete</button>`}</div></div>`).join('')||'<div class="empty">Nothing here.</div>')}
-async function memDo(id,a){if(a=='delete'&&!await confirmDialog({title:'Delete memory #'+id+'?',body:'It is removed for good.',confirmLabel:'Delete',danger:true}))return;
+async function memDo(id,a){if(a=='edit'){const t=$('#memText');if(t&&!t.value.trim()){t.setAttribute('aria-invalid','true');const e=$('#memErr');e.textContent='Text is empty. Write the memory, or press Cancel.';e.hidden=false;t.focus();return}}
+ if(a=='delete'&&!await confirmDialog({title:'Delete memory #'+id+'?',body:'It is removed for good.',confirmLabel:'Delete',danger:true}))return;
+ if(a=='reject'&&!await confirmDialog({title:'Reject memory #'+id+'?',body:'Runs will not use it.',confirmLabel:'Reject',danger:true}))return;
  try{await api(`/api/memory/${id}/${a}`,a=='edit'?{text:$('#memText').value}:{});memEdit=null;await loadMem()}catch(e){toastErr(e)}}
-document.querySelectorAll('.tab').forEach(t=>{if(t.dataset.p==='mem')t.addEventListener('click',loadMem)});
-setView('home');guideShow();setTimeout(()=>{const m=location.hash.match(/run=([\w-]+)/);if(m)openRun(m[1]);const t=location.hash.match(/tab=(\w+)/);if(t){const b=[...document.querySelectorAll('.tab')].find(x=>x.dataset.p==t[1]);if(b)b.click()}hashReady=true;writeHash()},300);
+setView('home');guideShow();setTimeout(()=>{const m=location.hash.match(/run=([\w-]+)/);if(m)openRun(m[1]);const t=location.hash.match(/tab=(\w+)/);if(t){const b=[...document.querySelectorAll('.tab')].find(x=>x.dataset.p==t[1]);if(b)b.click()}if(/^#knowledge/.test(location.hash))goLib('know');else if(/^#memory/.test(location.hash))goLib('mem');hashReady=true;writeHash()},300);
 </script>
 <script>
 /* Global Settings page. Values come from /api/settings (secrets are never sent, only set/not set); saving writes the
@@ -779,11 +815,12 @@ const SET_SECTIONS=[
  {id:'jobs',title:'Per-job models',pick:f=>/^llm\.(planner|tester|judge|vision)_/.test(f.key),note:'Blank uses the main model above. Override only the jobs that should use a different server or model.'},
  {id:'memory',title:'Memory',pick:f=>f.key.startsWith('memory.')},
  {id:'report',title:'Report & email',pick:f=>f.key.startsWith('report.')},
- {id:'captcha',title:'CAPTCHA',pick:f=>f.key.startsWith('captcha.')}];
+ {id:'captcha',title:'CAPTCHA',pick:f=>f.key.startsWith('captcha.')},
+ {id:'packs',title:'Packs & environments',custom:()=>setPacks(),note:'Read-only. Each pack lives in packs/<slug>/pack.yaml; change it there or with the CLI (python -m agent_tester onboard).'}];
 const SET_HINTS={'redmine.api_key':'Bug drafts and generated cases are posted as the Redmine user who owns this API key, and only after you approve each post. This is not a per-run choice.',
  'jira.mode':'Auto: *.atlassian.net uses the Rovo MCP server; any other site uses REST v2 with a personal access token.'};
 const JIRA_MODES={auto:'Auto (from the site URL)',mcp:'Cloud: Atlassian Rovo MCP server','cloud-rest':'Cloud: REST v3',rest:'Server / Data Center: REST v2'};
-let SET={data:null,edits:{},reset:new Set(),tests:{},open:false,msg:''};
+let SET={data:null,edits:{},reset:new Set(),tests:{},open:false,msg:'',errs:{},packs:null,saving:false};
 const sfid=k=>'f_'+k.replace(/\W/g,'_');
 async function setApi(method,path,body){return apiFetch(path,{method,headers:body?{'Content-Type':'application/json'}:{},body:body?JSON.stringify(body):undefined})}
 // A settings reply must carry its groups before it replaces what the page shows (UI-20).
@@ -792,21 +829,36 @@ function setFields(){const m={};(SET.data?SET.data.groups:[]).forEach(g=>g.field
 function setDirtyKeys(){const m=setFields();return Object.keys(SET.edits).filter(k=>{const f=m[k];if(!f)return false;if(f.kind==='secret')return SET.edits[k]!=='';return String(SET.edits[k])!==String(f.value)}).concat([...SET.reset])}
 function setDirty(){return setDirtyKeys().length>0}
 function setCountUpdate(){const n=setDirtyKeys().length,c=$('#setCount');c.style.display=n?'':'none';c.textContent=n+' unsaved change'+(n==1?'':'s')}
-function setEdit(k,v){SET.edits[k]=v;SET.reset.delete(k);setCountUpdate()}
-function setReset(k){SET.reset.add(k);delete SET.edits[k];setRender()}
+// Client checks mirror user_settings._coerce1: same rules, same words. The server still checks on Save (UI-21).
+const EMAIL_RE=/^[^@\s,]+@[^@\s,]+\.[^@\s,]+$/;
+function setCheck(f,v){if(!f||f.kind==='secret'||f.kind==='bool')return '';const s=String(v??'').trim(),L=f.label;
+ if(f.kind==='int'||f.kind==='float'){if(!(f.kind==='int'?/^\d+$/:/^\d+(\.\d+)?$/).test(s))return L+(f.kind==='int'?': a whole number, 0 or more':': a number, 0 or more');const n=Number(s);
+  if(f.min&&n>0&&n<f.min)return `${L}: at least ${f.min}, or 0 for no limit`;if(f.max&&n>f.max)return `${L}: at most ${f.max}`;return ''}
+ if(s.length>(f.max_len||4000))return `${L}: at most ${f.max_len||4000} characters (${s.length} now)`;
+ if(!s)return f.required?L+': required':'';
+ if(f.kind==='url'&&!/^https?:\/\/[^\s\/?#]+/i.test(s))return L+': must start with https:// (or http://)';
+ if(f.kind==='email'&&!EMAIL_RE.test(s))return L+': an email address like name@example.com';
+ if(f.kind==='choice'&&!(f.choices||[]).includes(s))return `${L}: one of ${(f.choices||[]).join(', ')}`;return ''}
+function setErr(k,msg){if(msg)SET.errs[k]=msg;else delete SET.errs[k];const id=sfid(k),inp=$('#'+id),e=$('#e_'+id);if(inp)inp.setAttribute('aria-invalid',msg?'true':'false');if(e){e.textContent=msg||'';e.hidden=!msg}}
+function setBlur(k){if(k in SET.edits)setErr(k,setCheck(setFields()[k],SET.edits[k]))}
+function setFocusErr(){const i=document.querySelector('#setBody [aria-invalid=true]');if(!i)return;const d=i.closest('details');if(d&&!d.open){d.open=true;SET.jiraFbOpen=true}i.focus({preventScroll:true});i.scrollIntoView({block:'center'})}
+function setEdit(k,v){SET.edits[k]=v;SET.reset.delete(k);if(SET.errs[k])setErr(k,setCheck(setFields()[k],v));setCountUpdate()}
+function setReset(k){SET.reset.add(k);delete SET.edits[k];delete SET.errs[k];setRender()}
 function setPill(sec){if(!sec.test){const fs=SET.data.groups.flatMap(g=>g.fields).filter(sec.pick);return fs.some(f=>f.source==='env')?'<span class="pill paused">Using .env fallback</span>':''}
  const t=SET.tests[sec.test];if(t)return t.ok?'<span class="pill done">Connected</span>':'<span class="pill failed">Test failed</span>';
  const st=(SET.data.status||{})[sec.test];return st==='configured'?'<span class="pill dry_run">Configured</span>':st==='env'?'<span class="pill paused">Using .env fallback</span>':'<span class="pill cfg">Not configured</span>'}
 function setField(f){const id=sfid(f.key),cur=f.key in SET.edits?SET.edits[f.key]:f.value;
  const src=`<span class="src ${f.source==='saved'?'saved':f.source==='env'?'env':''}">${f.source==='env'?'from .env':esc(f.source)}</span>`;
- const reset=(f.source==='saved'&&f.kind!=='secret'&&!SET.reset.has(f.key))?` <button type="button" class="reset" onclick="setReset('${f.key}')" title="Go back to the .env value or the default">reset</button>`:'';
- const hint=SET_HINTS[f.key]?`<div class="hint">${esc(SET_HINTS[f.key])}</div>`:(f.help&&f.key!=='jira.allow_post'?`<div class="hint">${esc(f.help)}</div>`:'');
+ const reset=(f.source==='saved'&&f.kind!=='secret'&&!SET.reset.has(f.key))?` <button type="button" class="reset" onclick="setReset('${f.key}')" title="Go back to the .env value or the default" aria-label="Reset ${esc(f.label)}">reset</button>`:'';
+ const err=SET.errs[f.key]||'',A=`aria-invalid="${err?'true':'false'}" aria-describedby="h_${id} e_${id}"${f.required?' aria-required="true"':''}`;
+ const chip=f.kind==='secret'?` <span class="chip">Secret · ${f.set?'saved':'not set'}</span>`:'';
+ const hint=SET_HINTS[f.key]?`<div class="hint" id="h_${id}">${esc(SET_HINTS[f.key])}</div>`:(f.help&&f.key!=='jira.allow_post'?`<div class="hint" id="h_${id}">${esc(f.help)}</div>`:'');
  let input;
- if(f.kind==='secret')input=`<input id="${id}" class="secretin" type="password" autocomplete="new-password" placeholder="${f.set?'\u2022\u2022\u2022\u2022\u2022\u2022\u2022\u2022  saved, leave blank to keep':'\u2022\u2022\u2022\u2022  not set'}" value="${esc(SET.edits[f.key]||'')}" oninput="setEdit('${f.key}',this.value)">`;
- else if(f.kind==='bool')input=`<select id="${id}" onchange="setEdit('${f.key}',this.value==='1')"><option value="1" ${cur?'selected':''}>On</option><option value="0" ${cur?'':'selected'}>Off</option></select>`;
- else if(f.kind==='choice')input=`<select id="${id}" onchange="setEdit('${f.key}',this.value)">${f.choices.map(c=>`<option value="${esc(c)}" ${c===cur?'selected':''}>${esc(f.key==='jira.mode'?JIRA_MODES[c]||c:c)}</option>`).join('')}</select>`;
- else input=`<input id="${id}" value="${esc(cur==null?'':cur)}" ${f.kind==='url'?'inputmode="url"':''} oninput="setEdit('${f.key}',this.value)">`;
- return `<div class="fld"><label for="${id}">${esc(f.label)} ${src}${reset}</label>${input}${hint}</div>`}
+ if(f.kind==='secret')input=`<input id="${id}" class="secretin" type="password" autocomplete="new-password" placeholder="${f.set?'\u2022\u2022\u2022\u2022\u2022\u2022\u2022\u2022  saved, leave blank to keep':'\u2022\u2022\u2022\u2022  not set'}" value="${esc(SET.edits[f.key]||'')}" ${A} oninput="setEdit('${f.key}',this.value)">`;
+ else if(f.kind==='bool')input=`<select id="${id}" ${A} onchange="setEdit('${f.key}',this.value==='1')"><option value="1" ${cur?'selected':''}>On</option><option value="0" ${cur?'':'selected'}>Off</option></select>`;
+ else if(f.kind==='choice')input=`<select id="${id}" ${A} onchange="setEdit('${f.key}',this.value)">${f.choices.map(c=>`<option value="${esc(c)}" ${c===cur?'selected':''}>${esc(f.key==='jira.mode'?JIRA_MODES[c]||c:c)}</option>`).join('')}</select>`;
+ else input=`<input id="${id}" value="${esc(cur==null?'':cur)}" ${f.kind==='url'?'inputmode="url" type="url"':f.kind==='email'?'inputmode="email" autocomplete="email"':(f.kind==='int'||f.kind==='float')?'inputmode="decimal"':''} ${A} oninput="setEdit('${f.key}',this.value)" onblur="setBlur('${f.key}')">`;
+ return `<div class="fld"><label for="${id}">${esc(f.label)}${f.required?' <span class="mute">(required)</span>':''}${chip} ${src}${reset}</label>${input}<div class="ferr" id="e_${id}" ${err?'':'hidden'}>${esc(err)}</div>${hint}</div>`}
 function setSwitch(f){const on=f.key in SET.edits?SET.edits[f.key]:f.value;
  return `<div class="sw"><button type="button" class="tg" role="switch" aria-checked="${on?'true':'false'}" aria-label="${esc(f.label)}" onclick="setToggle('${f.key}')"></button><div><b>${esc(f.label)}</b><span class="mute">Off: results stay in the agent (run folder, report, this UI). On: a Jira run page can send one results comment to the existing issue after you approve it. Issues and test cases are never created. This applies to every Jira run.</span></div></div>`}
 function setToggle(k){const f=setFields()[k];const on=k in SET.edits?SET.edits[k]:f.value;SET.edits[k]=!on;setRender()}
@@ -848,7 +900,12 @@ async function jiraConnect(){if(setDirty()){SET.jiraMsg={ok:false,text:'Save you
  catch(e){SET.jiraMsg={ok:false,text:e.message||String(e)};setRender()}}
 async function jiraDisconnect(){if(!await confirmDialog({title:'Disconnect Jira?',body:'The saved sign-in is deleted from this computer. You can also revoke the app at id.atlassian.com under connected apps.',confirmLabel:'Disconnect',danger:true}))return;
  try{const r=await setApi('POST','/api/jira/oauth/disconnect',{});SET.data.jira_oauth={...SET.data.jira_oauth,...r};SET.jiraMsg={ok:true,text:'Disconnected.'};const d=await setApi('GET','/api/settings');SET.data.jira_oauth=d.jira_oauth;SET.data.status=d.status}catch(e){SET.jiraMsg={ok:false,text:e.message||String(e)}}setRender()}
-function setSection(sec){const fs=SET.data.groups.flatMap(g=>g.fields).filter(sec.pick);if(!fs.length)return '';
+function setPacks(){const ps=SET.packs;if(ps==null)return '<p class="mute">Loading packs\u2026</p>';if(!Array.isArray(ps))return `<p class="ferr">Couldn't load the packs: ${esc(ps.error||'unexpected reply')}</p>`;
+ if(!ps.length)return '<p class="mute">No packs yet. Create one with <code>python -m agent_tester onboard &lt;project&gt;</code>.</p>';
+ return ps.map(p=>{const rows=(p.apps||[]).flatMap(a=>{const es=Object.entries(a.envs||{});return (es.length?es:[['\u2014','']]).map(([e,u])=>`<tr><td>${esc(a.label)}</td><td>${esc(e)}</td><td>${u?`<code>${esc(u)}</code>`:'<span class="mute">not set</span>'}</td><td>${(a.accounts||[]).map(esc).join(', ')||'<span class="mute">none</span>'}</td></tr>`)}).join('');
+  return `<div class="pk"><div class="pkh"><b>${esc(p.name)}</b><span class="mute">${esc(p.slug)}</span>${(p.redmine_projects||[]).length?`<span class="chip">Redmine ${p.redmine_projects.map(esc).join(', ')}</span>`:''}${(p.jira_keys||[]).length?`<span class="chip">Jira ${p.jira_keys.map(esc).join(', ')}</span>`:''}</div>${p.error?`<p class="ferr">${esc(p.error)}</p>`:''}${rows?`<div class="tscroll"><table><tr><th>App</th><th>Environment</th><th>Address</th><th>Account roles</th></tr>${rows}</table></div>`:'<p class="mute">No apps in this pack yet.</p>'}</div>`}).join('')}
+function setSection(sec){if(sec.custom)return `<section class="sec" id="sec_${sec.id}"><header><h3>${esc(sec.title)}</h3><span class="sp"></span><span class="pill cfg">Read-only</span></header><div class="bd">${sec.note?`<p class="mute" style="margin:0">${esc(sec.note)}</p>`:''}<div id="packsBody">${sec.custom()}</div></div></section>`;
+ const fs=SET.data.groups.flatMap(g=>g.fields).filter(sec.pick);if(!fs.length)return '';
  if(sec.id==='jira')return `<section class="sec" id="sec_jira"><header><h3>${esc(sec.title)}</h3><span class="sp"></span>${setPill(sec)}</header><div class="bd">${setJiraSection(fs)}</div></section>`;
  const rows=[];let pend=[];const per=sec.id==='jobs'?3:2;const flush=()=>{if(pend.length){rows.push(`<div class="${per==3?'three':'two'}">${pend.join('')}</div>`);pend=[]}};
  fs.forEach(f=>{if(f.key==='jira.allow_post'){flush();rows.push(setSwitch(f));return}
@@ -858,18 +915,25 @@ function setSection(sec){const fs=SET.data.groups.flatMap(g=>g.fields).filter(se
  const foot=sec.test?`<footer><button type="button" onclick="setTest('${sec.test}')"><svg class="i" viewBox="0 0 24 24"><path d="M22 12h-4l-3 9L9 3l-3 9H2"/></svg>Test connection</button><span class="res ${t?(t.ok?'ok':'bad'):'mute'}" role="status">${t?esc(t.message):'Tests the saved settings.'}</span></footer>`:'';
  return `<section class="sec" id="sec_${sec.id}"><header><h3>${esc(sec.title)}</h3><span class="sp"></span>${setPill(sec)}</header><div class="bd">${sec.note?`<p class="mute" style="margin:0">${esc(sec.note)}</p>`:''}${rows.join('')}</div>${foot}</section>`}
 function setRender(){if(!SET.data)return;const keep=$('#setBody').scrollTop;
- $('#snav').innerHTML=SET_SECTIONS.map((s,i)=>`<a role="link" tabindex="0" data-s="${s.id}" onclick="setGo('${s.id}')" onkeydown="if(event.key=='Enter')setGo('${s.id}')">${esc(s.title)}</a>`).join('');
+ $('#snav').innerHTML=SET_SECTIONS.map(s=>`<a href="#sec_${s.id}" data-s="${s.id}" onclick="event.preventDefault();setGo('${s.id}')" onkeydown="if(event.key===' '||event.key==='Spacebar'){event.preventDefault();setGo('${s.id}')}">${esc(s.title)}</a>`).join('');
  $('#setBody').innerHTML=`<div class="set-note"><svg class="i" viewBox="0 0 24 24"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg><div>Saved once for your user, used by every run. Kept outside the project folder in <code>${esc(SET.data.path||'(settings file is off)')}</code> (readable only by you). A setting you leave alone keeps using <code>.env</code> or the built-in default. Keys and tokens are never shown again after saving; leave a masked field blank to keep it. ${esc(SET.data.applies||'')}</div></div>`+SET_SECTIONS.map(setSection).join('');
  $('#setBody').scrollTop=keep;setCountUpdate();setActive()}
-function setGo(id){const e=$('#sec_'+id);if(e)e.scrollIntoView({block:'start',behavior:matchMedia('(prefers-reduced-motion:reduce)').matches?'auto':'smooth'});document.querySelectorAll('#snav a').forEach(a=>a.classList.toggle('on',a.dataset.s===id))}
+function setGo(id){const e=$('#sec_'+id);if(e){const h=e.querySelector('h3');if(h){h.tabIndex=-1;h.focus({preventScroll:true})}}if(e)e.scrollIntoView({block:'start',behavior:matchMedia('(prefers-reduced-motion:reduce)').matches?'auto':'smooth'});document.querySelectorAll('#snav a').forEach(a=>a.classList.toggle('on',a.dataset.s===id))}
 function setActive(){const b=$('#setBody');if(!b)return;let id=SET_SECTIONS[0].id;for(const s of SET_SECTIONS){const e=$('#sec_'+s.id);if(e&&e.offsetTop-b.offsetTop<=b.scrollTop+40)id=s.id}
  document.querySelectorAll('#snav a').forEach(a=>a.classList.toggle('on',a.dataset.s===id))}
-async function setLoad(){try{SET.data=setShape(await setApi('GET','/api/settings'));SET.edits={};SET.reset=new Set();setRender()}catch(e){$('#setBody').innerHTML=`<div class="empty err" role="alert"><span>Could not load settings: ${esc(e.message||e)}</span><button type="button" class="sm" onclick="setLoad()">Retry</button></div>`}}
-async function setSave(){if(!setDirty()){$('#setMsg').textContent='Nothing to save.';return}
- const values={};Object.keys(SET.edits).forEach(k=>{if(!SET.reset.has(k))values[k]=SET.edits[k]});$('#setSave').disabled=true;
- try{const r=setShape(await setApi('PUT','/api/settings',{values,reset:[...SET.reset]}));SET.data=r;SET.edits={};SET.reset=new Set();SET.tests={};SET.msg='Saved. Applies to the next run you start.';setRender();$('#setMsg').textContent=SET.msg}
- catch(e){$('#setMsg').textContent='Not saved: '+(e.message||e)+' Your changes are kept.'}finally{$('#setSave').disabled=false}}
-function setDiscard(){SET.edits={};SET.reset=new Set();$('#setMsg').textContent='';setRender()}
+async function setLoad(){setApi('GET','/api/packs').then(p=>{SET.packs=Array.isArray(p)?p:{error:'unexpected reply'}}).catch(e=>{SET.packs={error:e.message||String(e)}}).finally(()=>{const b=$('#packsBody');if(b)b.innerHTML=setPacks()});
+ try{SET.data=setShape(await setApi('GET','/api/settings'));SET.edits={};SET.reset=new Set();SET.errs={};setRender()}catch(e){$('#setBody').innerHTML=`<div class="empty err" role="alert"><span>Could not load settings: ${esc(e.message||e)}</span><button type="button" class="sm" onclick="setLoad()">Retry</button></div>`}}
+// Save: client checks first (errors on the fields, focus on the first), then the server; its message lands on the
+// field it names. Save keeps focus: aria-disabled while saving instead of disabled (UI-20/22/27).
+async function setSave(){const sb=$('#setSave');if(SET.saving)return;if(!setDirty()){$('#setMsg').textContent='Nothing to save.';return}
+ const m=setFields(),values={};Object.keys(SET.edits).forEach(k=>{if(!SET.reset.has(k))values[k]=SET.edits[k]});
+ const errs={};Object.keys(values).forEach(k=>{const e=setCheck(m[k],values[k]);if(e)errs[k]=e});const n=Object.keys(errs).length;
+ if(n){SET.errs=errs;setRender();$('#setMsg').textContent=`Not saved: fix ${n} field${n==1?'':'s'} first. Your changes are kept.`;setFocusErr();return}
+ SET.saving=true;sb.setAttribute('aria-disabled','true');sb.setAttribute('aria-busy','true');let moved=false;
+ try{const r=setShape(await setApi('PUT','/api/settings',{values,reset:[...SET.reset]}));SET.data=r;SET.edits={};SET.reset=new Set();SET.tests={};SET.errs={};SET.msg='Saved. Applies to the next run you start.';setRender();$('#setMsg').textContent=SET.msg}
+ catch(e){const msg=String(e.message||e).replace(/\.?$/,'.');if(e.field&&m[e.field]){SET.errs={[e.field]:e.message};setRender();setFocusErr();moved=true}$('#setMsg').textContent='Not saved: '+msg+' Your changes are kept.'}
+ finally{SET.saving=false;sb.removeAttribute('aria-disabled');sb.removeAttribute('aria-busy');if(!moved&&(document.activeElement===document.body||!document.activeElement))sb.focus({preventScroll:true})}}
+function setDiscard(){SET.edits={};SET.reset=new Set();SET.errs={};$('#setMsg').textContent='';setRender()}
 async function setTest(section,auth){const k=auth?section+':'+auth:section;
  if(setDirty()){SET.tests[k]={ok:false,message:'Save first: Test connection uses the saved settings.'};setRender();return}
  SET.tests[k]={ok:true,message:'Testing\u2026'};setRender();

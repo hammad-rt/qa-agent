@@ -84,7 +84,7 @@ class SelfCorrect(unittest.TestCase):
 
 
 class JudgeCrash(unittest.TestCase):
-    def test_judge_error_becomes_agent_incomplete(self):
+    def test_unusable_judge_output_becomes_not_verified(self):
         from agent_tester.coordinator import run_plan
         from agent_tester.models import PlannedCase, Step, StepResult
         from agent_tester.run_state import RunState
@@ -98,7 +98,7 @@ class JudgeCrash(unittest.TestCase):
                 raise llm.LLMOutputError("judge_TC1: the model returned unusable JSON 3 times")
             res = run_plan(plan, st, {"portal": tester}, judge)
             r = res[0] if isinstance(res, list) else st.result("TC1")
-            self.assertEqual(st.result("TC1").verdict, "AGENT INCOMPLETE")
+            self.assertEqual(st.result("TC1").verdict, "NOT VERIFIED")
             self.assertIn("judge could not decide", st.result("TC1").note)
 
 

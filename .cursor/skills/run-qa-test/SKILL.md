@@ -28,7 +28,7 @@ Load skill `qa-stack` if changing how the run is wired. Rules: `stack`, `qa-agen
 .venv/bin/python -m agent_tester test <id> [--case TC3] [--dry-run] [--env staging|pre-prod|production] [--headed]
 .venv/bin/python -m agent_tester resume runs/<folder>
 .venv/bin/python -m agent_tester report|leftovers runs/<folder>
-.venv/bin/python -m agent_tester bugs|cases runs/<folder> [--post]  # approve each
+.venv/bin/python -m agent_tester bugs|cases runs/<folder> [--post --allow-create-issues]  # without the flag: preview only; with it: approve each
 .venv/bin/python -m agent_tester correct runs/<folder> TC4 PASS "why" [--general]
 ```
 

@@ -106,8 +106,9 @@ Logins and the baseline run **after** the gate, because they may depend on answe
 - The coordinator gives each tester a **case brief**: its steps, needed values, relevant lessons. Not the whole run history.
 - Testers return a fixed `StepResult` (values, screenshot paths, snapshot paths, notes, `stuck` flag).
 - Cross-system cases alternate testers step by step (e.g. CRM adds a parcel, portal checks shipping). One browser acts at a time.
-- The judge gets the brief, expected result, recorded values, evidence, memory, and the **action log**: steps actually run, in order, with `inferred` flags, approval records, outcomes and any deviation from the plan. The coordinator builds the log in code from tool calls, not from the tester's words. If a required step is missing, the judge must return AGENT INCOMPLETE, not FAIL.
-- A tester reporting `stuck`, or hitting its limit twice, makes the case AGENT INCOMPLETE.
+- The judge gets the brief, expected result, recorded values, evidence, memory, and the **action log**: steps actually run, in order, with `inferred` flags, approval records, outcomes and any deviation from the plan. The coordinator builds the log in code from tool calls, not from the tester's words. If a required step is missing, the case is NOT VERIFIED (code changes a PASS to it), not FAIL. The judge never returns AGENT INCOMPLETE: a judge answer of that kind is changed to NOT VERIFIED.
+- A tester reporting `stuck`, or hitting its limit or repeating the same action, makes the case NOT VERIFIED with a `STUCK at step N` note, written by code.
+- A model server that stays unreachable (during a tester turn after data changed, or while judging) makes the case BLOCKED with the reason and the evidence kept. A judge answer that cannot be used makes it NOT VERIFIED. AGENT INCOMPLETE is written only when the tester or judge crashes with an exception.
 - A gap discovered mid-run (rare, since gaps are resolved during planning) pauses that case with one question; other independent cases may continue.
 
 ### 3.3 Concurrency
@@ -258,7 +259,7 @@ created_at, last_confirmed_at, success_count, failure_count
 - **Resume** from the first unfinished case.
 
 ## 9. Reliability, limits, security
-- **Limits**: 40 tool calls and 15 minutes per case (configurable); plan loop max 3 rounds. Limit hit: AGENT INCOMPLETE (BLOCKED is reserved for the app preventing the test), excluded from bug counts.
+- **Limits**: 40 tool calls and 15 minutes per case (configurable); plan loop max 3 rounds. Limit hit: NOT VERIFIED `STUCK at step N` (BLOCKED is for the app or environment preventing the test; AGENT INCOMPLETE is for crashes only), excluded from bug counts.
 - **LLM endpoint**: retries with backoff; no local fallback; persistent failure pauses the run at its checkpoint. Report records the actual model id and fingerprint.
 - **Prompt injection**: Redmine text, wiki pages and page content are data; policy and allowlist are enforced in code.
 - **Secrets**: never typed into chat. Missing passwords are requested through a masked terminal prompt (`getpass`) and written to `.env` (or the keyring). Memory, reports, prompts, screenshots and traces hold only the env var name. Credentials found on a wiki page are not copied into memory; the user is asked to move them into `.env`.
@@ -358,7 +359,7 @@ RUN_RETENTION=5
 | Generic tools and helpers | Project helpers, report branding, evals |
 
 ### 15.2 Picking the pack
-The issue's (or parent's) Redmine project ID maps to a pack. No match: stop and offer onboarding.
+The issue's (or parent's) Redmine project ID maps to a pack. No match: build a pack for the project at the start of the run (onboarding: a draft from the project, one batch of questions, saved after a yes); a non-interactive start stops. A report rebuild never needs the tracker: it uses the run's own pack, the pack saved with the run, or the project in the saved ticket copy, and without any of them it still builds the report without bug drafts.
 
 ### 15.3 Onboarding
 `onboard <issue_or_project>` drafts `pack.yaml` and `facts.md` from recent issues, test-case tasks and the project wiki, asks the user one batch of questions (URLs, account names, risky areas; passwords via masked input), and saves after approval. Memory starts empty.

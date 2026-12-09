@@ -85,6 +85,12 @@ def build_report(state, pack=None, pdf: bool | None = None) -> Path:
         from .bug_drafts import build_drafts
         drafts = build_drafts(state, pack)
         results = {cid: state.result(cid) for cid in state.data["results"]}
+    else:                                         # no pack: show the drafts saved by an earlier build, if any
+        try:
+            from .bug_drafts import load as load_drafts
+            drafts = load_drafts(state.dir)
+        except (OSError, ValueError):
+            pass
     done: dict[str, list[str]] = {}
     for a in state.data.get("action_log", []):
         if a["tool"] == "mark_step":

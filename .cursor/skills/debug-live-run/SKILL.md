@@ -38,7 +38,7 @@ Also scan **repo root** for stray `*.png` (MCP cwd save — evidence path bug).
 | Context length | Huge SuiteCRM snapshot in ADK turn | Prune/cap; token accounting TODO |
 | API case SKIPPED | UI-only tools | Read-only MCP network tools |
 
-`AGENT INCOMPLETE` ≠ app bug. Resume: never replay a turn that already wrote.
+`AGENT INCOMPLETE` (a tester crash, written by code) ≠ app bug. A model/judge outage shows as BLOCKED, an unusable judge answer as NOT VERIFIED. Resume: never replay a turn that already wrote.
 
 ```bash
 .venv/bin/python -m agent_tester resume runs/<folder>

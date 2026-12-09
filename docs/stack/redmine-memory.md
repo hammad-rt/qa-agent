@@ -19,8 +19,8 @@ What the agent fetches for a task:
 - Child whose subject starts with `Test Cases - ` (configurable prefix)
 - Wiki pages listed in the pack (gap lookup — never copy secrets from wiki)
 
-Posts (bug drafts, generated cases child) always require per-item console approval
-(`bugs --post`, `cases --post`). Production / tracker writes are `always_ask`.
+Posts (bug drafts, generated cases child) are off by default: they need the opt-in flag `--allow-create-issues` with
+`bugs --post` / `cases --post`, and then per-item console approval. Without the flag the commands only print a preview. Production / tracker writes are `always_ask`.
 
 Pack selection: Redmine project id → pack with matching `redmine.project_ids`.
 
@@ -56,5 +56,5 @@ Behaviour:
 
 `PASS` | `FAIL` | `PARTIAL` | `BLOCKED` | `NOT VERIFIED` | `SKIPPED` | `AGENT INCOMPLETE`
 
-`AGENT INCOMPLETE` is a real tester/judge crash only — not an app bug. A stopped turn is `NOT VERIFIED` with a `STUCK at step N` note, or `BLOCKED` with the reason.
+`AGENT INCOMPLETE` is a real tester crash only (written by code, never chosen by the judge) — not an app bug. A stopped turn is `NOT VERIFIED` with a `STUCK at step N` note, or `BLOCKED` with the reason. A model or judge outage is `BLOCKED`; judge output that can't be used is `NOT VERIFIED`.
 Known open bugs matched in the pack/memory are labelled `still present: bug N` (no new draft).

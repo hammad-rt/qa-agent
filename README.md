@@ -38,7 +38,7 @@ General rules: `core/core-testing-spec.md`. Project packs: `packs/<slug>/` (Savo
 ## Phase 4: report and modes
 - Full HTML + PDF report (headless Chrome): summary, top new bugs, known bugs still present, per-case steps,
   expected vs actual, values, "What this means", screenshots, baseline vs final, test data, questions asked.
-- Bug drafts in the core format (`bug_drafts.md`). Posting to Redmine is one approval per draft (`bugs --post`).
+- Bug drafts in the core format (`bug_drafts.md`). Creating Redmine issues is off by default: `bugs --post --allow-create-issues` asks once per draft; without the flag `bugs` only lists the drafts.
 - Modes: `--cases`, `--retest-bug N`, `rerun`, `report`. Progress in `progress.log`.
 - Email (`--email`, `--email-progress`) only to REPORT_EMAIL_TO; any other address is confirmed at the console.
 
@@ -91,8 +91,8 @@ General rules: `core/core-testing-spec.md`. Project packs: `packs/<slug>/` (Savo
   facts. When the task doesn't say what should happen, you're asked at the plan gate (blank skips the case).
   You can drop cases (dependants go too) or add one-line cases before approving.
 - The report and bug drafts label generated cases: a FAIL there means "app or task wording needs a look".
-- `cases <run folder>` shows them; `cases <run folder> --post` creates a "Test Cases" child in Redmine,
-  only after you approve.
+- `cases <run folder>` shows them; `cases <run folder> --post --allow-create-issues` creates a "Test Cases" child in Redmine,
+  only with that opt-in flag and after you approve; without the flag it only prints them.
 
 ## Setup
     python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
@@ -114,12 +114,12 @@ General rules: `core/core-testing-spec.md`. Project packs: `packs/<slug>/` (Savo
     .venv/bin/python -m agent_tester test 165348 --retest-bug 1
     .venv/bin/python -m agent_tester rerun 165348 --cases A14
     .venv/bin/python -m agent_tester report runs/<run folder>
-    .venv/bin/python -m agent_tester bugs runs/<run folder> [--post]
+    .venv/bin/python -m agent_tester bugs runs/<run folder> [--post --allow-create-issues]   # --post alone previews; creating Redmine issues needs the flag
     .venv/bin/python -m agent_tester eval --project savostore [--live] [--rebuild]
     .venv/bin/python -m agent_tester helpers list|candidates --project savostore
     .venv/bin/python -m agent_tester onboard <issue id or project>
     .venv/bin/python -m agent_tester pack new|validate <slug>
-    .venv/bin/python -m agent_tester cases runs/<run folder> [--post]
+    .venv/bin/python -m agent_tester cases runs/<run folder> [--post --allow-create-issues]
 
 ## Settings
 Per-user settings live outside the repo in `~/.config/qa-agent/settings.json` (macOS: `~/Library/Application Support/qa-agent/`,
@@ -165,7 +165,7 @@ TC1/TC2 NOT VERIFIED, TC4/TC5 AGENT INCOMPLETE, TC6 SKIPPED). Known gaps and nex
   `needs_manual_login`, you get the same window once, and the case is retried; if you skip it the case is BLOCKED.
 - The tester keeps only its last 2 page reads in history (`TESTER_KEEP_PAGE_READS`), page text is cut at
   `TESTER_MAX_PAGE_CHARS` (30000), and its reply limit is `TESTER_MAX_TOKENS` (2048; the planner keeps
-  `LLM_MAX_TOKENS`). A context-length error ends that case as AGENT INCOMPLETE instead of pausing the run.
+  `LLM_MAX_TOKENS`). A context-length error ends that case as AGENT INCOMPLETE (a crash) instead of pausing the run.
 - Planner: record status changes aren't settings (no restore step); records checked in a user's view must belong
   to the run's chosen user; prefer test records made for the run and leave their new status.
 - The browser server now gets the full environment (DISPLAY / WAYLAND_DISPLAY), so the manual-login window really

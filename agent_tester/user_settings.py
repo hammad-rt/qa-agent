@@ -27,6 +27,7 @@ class Field:
     default: object = None
     choices: tuple = ()
     help: str = ""
+    min_value: int = 0            # int fields: 0 stays allowed (it means "off"), any other number must reach this
 
     @property
     def group(self) -> str:
@@ -77,7 +78,13 @@ FIELDS: tuple[Field, ...] = (
           "int", 40000),
     Field("llm.max_concurrency", "LLM_MAX_CONCURRENCY", "Parallel model calls", "int", 2),
     Field("llm.json_mode", "LLM_JSON_MODE", "Ask the server for JSON replies", "bool", True),
+    Field("llm.timeout_s", "LLM_TIMEOUT_S", "Longest wait for one model reply (seconds)", "int", 0,
+          help="0 = no limit (the tester is not cut off). The planner has its own limit in Per-job models.",
+          min_value=10),
     *_jobs(),
+    Field("llm.planner_timeout_s", "LLM_PLANNER_TIMEOUT_S", "Planner: longest wait for one reply (seconds)", "int", 90,
+          help="The planner and the plan reviewer give up on a silent model server after this long, and try once "
+               "more. 0 = no limit.", min_value=10),
     # Runs
     Field("run.max_tool_calls_per_case", "MAX_TOOL_CALLS_PER_CASE", "Tool calls per case", "int", 40),
     Field("run.max_minutes_per_case", "MAX_MINUTES_PER_CASE", "Minutes per case", "int", 15),
@@ -207,6 +214,8 @@ def _coerce(f: Field, v):
             raise SettingsError(f"{f.label}: a number")
         if n < 0:
             raise SettingsError(f"{f.label}: not negative")
+        if f.min_value and 0 < n < f.min_value:
+            raise SettingsError(f"{f.label}: at least {f.min_value}, or 0 for no limit")
         return n
     s = "" if v is None else str(v).strip()
     if "\n" in s or "\r" in s or "\0" in s or len(s) > 4000:

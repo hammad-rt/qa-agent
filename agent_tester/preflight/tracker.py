@@ -15,7 +15,8 @@ import time
 from pathlib import Path
 from typing import Protocol, runtime_checkable
 
-JIRA_KEY = re.compile(r"^[A-Z][A-Z0-9_]+-\d+$")
+JIRA_KEY = re.compile(r"^[A-Z][A-Z0-9_]{1,49}-[0-9]{1,9}\Z")      # ASCII only and bounded: it ends up in run folder names
+_REDMINE_ID = re.compile(r"[0-9]{1,9}")
 _RUN_DIR = re.compile(r"^(?P<task>.+)-(?P<date>\d{8})-(?P<time>\d{6})$")
 TRACKERS = ("redmine", "jira")
 
@@ -35,11 +36,13 @@ def parse_task_ref(ref, tracker: str | None = None) -> tuple[str, int | str]:
     s = str(ref).strip().lstrip("#")
     if tracker and tracker not in TRACKERS:
         raise ValueError(f"unknown tracker {tracker!r}: use redmine or jira")
-    if tracker == "redmine" or (tracker is None and s.isdigit()):
-        if not s.isdigit():
+    # ASCII digits only and a bounded length: str.isdigit() accepts ١٢٣ and other scripts, and a 300-digit id is not a ticket.
+    redmine = bool(_REDMINE_ID.fullmatch(s))
+    if tracker == "redmine" or (tracker is None and redmine):
+        if not redmine:
             raise ValueError(f"{ref!r} is not a Redmine issue number")
         return "redmine", int(s)
-    key = s.upper()
+    key = s.upper() if s.isascii() else ""      # not-ASCII: "ı".upper() is "I", so it must not be folded into a key
     if JIRA_KEY.match(key):
         return "jira", key
     if tracker == "jira":

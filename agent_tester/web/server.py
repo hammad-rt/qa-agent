@@ -417,6 +417,28 @@ def _jira_allow_post() -> bool:
     return env_flag("JIRA_ALLOW_POST")
 
 
+GATE_MARKS = ("plan drafted", "stopped at plan gate", "user stopped at plan gate", "dry run: stopped after plan gate")
+
+
+def run_phase(st: dict, live: bool) -> str | None:
+    """Where a run is before and around the plan gate, so the pill can say more than "running" or "new":
+    fetching (state not written yet), planning (no plan yet), plan_gate (plan shown, waiting for the user),
+    testing (plan approved), stopped_at_gate (not running, plan drafted but never approved). None otherwise.
+    The checkpoint "plan drafted: waiting at the plan gate" marks the gate: the plan itself is saved only after the
+    user has answered the gate's questions."""
+    at_gate = bool(st.get("plan")) or any(str(c.get("label", "")).startswith(GATE_MARKS)
+                                          for c in st.get("checkpoints") or [])
+    if live:
+        if not st:
+            return "fetching"
+        if st.get("approved"):
+            return "testing"
+        return "plan_gate" if at_gate else "planning"
+    if at_gate and not st.get("approved") and st.get("status") in ("new", "stopped", "blocked"):
+        return "stopped_at_gate"
+    return None
+
+
 def run_summary(d: Path, *, jira_allow_post: bool | None = None) -> dict:
     st = _read_json(d / "state.json", {}) or {}
     plan = st.get("plan") or {}
@@ -434,7 +456,8 @@ def run_summary(d: Path, *, jira_allow_post: bool | None = None) -> dict:
     can_send = bool(is_jira and allow and results and not st.get("tracker_comment"))
     return {"id": d.name, "task": task, "tracker": tracker_of(task), "sent": bool(st.get("tracker_comment")),
             "jira_allow_post": allow, "can_send_jira": can_send,
-            "env": plan.get("env"),
+            "env": plan.get("env") or st.get("env"),       # the plan has it once drafted; state.env from the start
+            "phase": run_phase(st, live),
             "status": "running" if live else ("orphaned" if st.get("status") == "running" else st.get("status", "unknown")),
             "external": bool(live and not _job_on(d.name)), "cases": len(plan.get("cases") or []),
             "done": len(results), "counts": counts,
@@ -699,6 +722,26 @@ class Handler(BaseHTTPRequestHandler):
             return "cross-site request refused"
         return None
 
+    @staticmethod
+    def _needs_loopback(parts: list[str]) -> bool:
+        """Routes that start, answer, stop or delete work: only a page opened on this computer (Host is loopback) may call
+        them, so a DNS-rebinding page (Origin and Host both the attacker's name) is refused even though they match."""
+        if parts in (["api", "start"], ["api", "runs", "delete_many"]):
+            return True
+        return len(parts) == 4 and ((parts[:2] == ["api", "jobs"] and parts[3] in ("input", "stop"))
+                                    or (parts[:2] == ["api", "runs"] and parts[3] == "delete"))
+
+    def _refusal(self, parts: list[str]) -> str | None:
+        """Why a POST is refused before any route runs (None = fine). Every state-changing route goes through here once, so a
+        new route cannot be added unguarded: JSON from this page (a cross-site form can only send text/plain, urlencoded or
+        multipart without a preflight) and, for the risky ones, a loopback Host."""
+        why = self._local_json()
+        if why:
+            return why
+        if self._needs_loopback(parts) and not _loopback_host(self.headers.get("Host", "")):
+            return "this action is accepted from this computer only"
+        return None
+
     def do_PUT(self):
         try:
             parts = [p for p in urlparse(self.path).path.split("/") if p]
@@ -782,6 +825,9 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         try:
             parts = [p for p in urlparse(self.path).path.split("/") if p]
+            why = self._refusal(parts)        # before the body is read and before any route; per-route checks below are extra
+            if why:
+                return self._send(403, {"error": why})
             b = self._body()
             if len(parts) == 4 and parts[:2] == ["api", "memory"] and parts[2].isdigit():
                 r = memory_change(int(parts[2]), parts[3], str(b.get("text", "")))

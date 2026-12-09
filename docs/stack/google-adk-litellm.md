@@ -64,6 +64,8 @@ Known ADK issue: MCP sessions historically could recreate per tool call and clos
 | `LLM_API_KEY` | Often `none` for internal vLLM |
 | `LLM_JSON_MODE` | `1` enables `response_format=json_object` |
 | `LLM_MAX_TOKENS` | Planner/judge reply budget (server default may be 512) |
+| `LLM_PLANNER_TIMEOUT_S` | `90`: the planner and plan reviewer give up on one silent model call after this many seconds (`timeout=` on the LiteLLM call). They use no LiteLLM or OpenAI-client retries; `with_retries` makes one retry, so a dead gateway costs 2 requests. `0` = no limit |
+| `LLM_TIMEOUT_S` | `0` (no limit): the same for every other job (tester, judge, vision) |
 | `TESTER_MAX_TOKENS` | Tester reply budget (smaller to protect context) |
 | `TESTER_KEEP_PAGE_READS` | How many page reads stay in tester history |
 | `TESTER_MAX_PAGE_CHARS` | Truncate page text before it hits the model |

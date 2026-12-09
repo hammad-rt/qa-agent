@@ -72,6 +72,7 @@ class PartialReport(unittest.TestCase):
             return mock.Mock(returncode=0, stdout="Report: x", stderr="")
         h = server.Handler.__new__(server.Handler)
         h.path = f"/api/runs/{d.name}/report"
+        h.headers = {"Content-Type": "application/json"}      # what the page sends; the same-origin guard runs before any route
         sent = []
         with mock.patch.object(server.subprocess, "run", fake_run), \
              mock.patch.object(server.Handler, "_body", lambda self: {}), \

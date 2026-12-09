@@ -39,7 +39,7 @@ A local agent that takes a Redmine task ID from any onboarded project and runs i
 | ID | Requirement | Priority |
 |---|---|---|
 | FR-1 | Fetch a Redmine issue with children, comments and attachments, plus its "Test Cases" child, using fixed code | Must |
-| FR-2 | Pick the project pack from the Redmine project ID; if none matches, stop and offer onboarding | Must |
+| FR-2 | Pick the project pack from the Redmine project ID; if none matches, build one for the project at the start of the run (draft from the project, one batch of questions, saved after a yes; a non-interactive start stops instead) | Must |
 | FR-3 | Check the feature is deployed on the target environment before testing; stop with a clear message if not | Must |
 | FR-4 | Structured plan per case: type, steps, expected result, preconditions, dependencies, evidence needed, approval needed | Must |
 | FR-5 | Infer missing steps and preconditions from the expected result, pack facts, memory and earlier cases; mark each `inferred` with reason and source | Must |
@@ -71,13 +71,13 @@ A local agent that takes a Redmine task ID from any onboarded project and runs i
 | FR-14 | Approval before any step that changes data, moves money, changes settings, posts or emails, including inferred steps, unless covered by FR-8a | Must |
 | FR-15 | Admin-config cases record, restore and verify the original value | Must |
 | FR-16 | Track every record created, with final state and run-ID tag | Must |
-| FR-17 | Per-case step and time limits; on hitting one, mark AGENT INCOMPLETE (not BLOCKED, which means the app prevents the test); excluded from bug counts | Must |
+| FR-17 | Per-case step and time limits; on hitting one, mark NOT VERIFIED with a `STUCK at step N` note (not BLOCKED, which means the app or environment prevents the test; not AGENT INCOMPLETE, which is for crashes only); excluded from bug counts | Must |
 | FR-18 | Resume an interrupted run from the first unfinished case; if the LLM endpoint stays down, pause there | Should |
 
 ### Verdicts and reporting
 | ID | Requirement | Priority |
 |---|---|---|
-| FR-19 | Verdicts: PASS, FAIL, PARTIAL, BLOCKED, NOT VERIFIED, SKIPPED, AGENT INCOMPLETE, with a note on every non-pass | Must |
+| FR-19 | Verdicts: PASS, FAIL, PARTIAL, BLOCKED, NOT VERIFIED, SKIPPED, AGENT INCOMPLETE (a crash of the tester or judge only; the judge never chooses it), with a note on every non-pass. A model or judge outage is BLOCKED, and judge output that cannot be used is NOT VERIFIED | Must |
 | FR-20 | Use project memory to tell intended behavior from bugs, and say which lesson was applied | Must |
 | FR-21 | HTML-to-PDF report: summary, per-case steps, expected vs actual, screenshots, notes, baseline vs final, leftover data, questions asked and answers used, model used | Must |
 | FR-22 | Bug drafts in the core format, never posted without approval | Must |

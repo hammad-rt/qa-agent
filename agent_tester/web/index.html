@@ -39,6 +39,8 @@ svg.i{width:16px;height:16px;flex:0 0 16px;vertical-align:-3px;stroke:currentCol
 .nav-btn:hover{background:var(--hover);color:var(--text);border-color:transparent}
 .nav-btn[aria-current=page],.nav-btn.on{background:var(--panel2);color:var(--text);border-color:var(--line)}
 .shell{display:flex;flex:1;min-height:0}
+/* UI-32: on phone Home the column's inner wrapper is the main landmark; the aside steps back (role=none) */
+.sidemain{display:flex;flex-direction:column;flex:1 0 auto;min-width:0}
 aside{width:340px;flex:0 0 340px;min-width:0;overflow:auto;border-right:1px solid var(--line);display:flex;flex-direction:column;background:var(--bg)}
 main{flex:1;display:flex;flex-direction:column;min-width:0;background:var(--bg)}
 main:focus{outline:none}
@@ -137,7 +139,7 @@ dialog.dlg{border:1px solid var(--line2);border-radius:var(--r);background:var(-
 table{border-collapse:collapse;width:100%;background:var(--panel);border:1px solid var(--line);border-radius:var(--r);overflow:hidden}
 th{position:sticky;top:-18px;background:var(--panel2);color:var(--mute);font-weight:600;font-size:12px;text-transform:uppercase;letter-spacing:.04em}
 td,th{border-bottom:1px solid var(--line);padding:8px 10px;text-align:left;font-size:13.5px;vertical-align:top}tr:hover td{background:var(--hover)}
-.tscroll{overflow-x:auto;max-width:100%}
+.tscroll{overflow-x:auto;max-width:100%}.tscroll:focus-visible{outline:2px solid var(--acc);outline-offset:2px}
 iframe{width:100%;height:78vh;border:1px solid var(--line);border-radius:var(--r);background:#fff}
 .blk{border:1px solid var(--line);border-radius:var(--r);margin-bottom:10px;background:var(--panel);overflow:hidden}
 .blk>summary{padding:11px 14px;cursor:pointer;display:flex;gap:8px;align-items:center;list-style:none;flex-wrap:wrap;transition:background var(--t)}.blk>summary:hover{background:var(--hover)}
@@ -292,7 +294,7 @@ body[data-view=home] #mainContent>:not(#homePane){display:none}body[data-view=ho
   </nav>
 </header>
 <div class="shell">
-<aside id="sideCol" aria-label="New run and runs">
+<aside id="sideCol" aria-label="New run and runs"><div id="sideMain" class="sidemain">
   <div class="new" id="newRun">
     <h2 class="side-h" id="newRunH">New run</h2>
     <label class="fl" for="task">Ticket</label>
@@ -310,7 +312,7 @@ body[data-view=home] #mainContent>:not(#homePane){display:none}body[data-view=ho
     <div id="startErr" class="mute" role="alert" style="color:var(--bad)"></div>
   </div>
   <section id="runsSec" aria-labelledby="runsH"><h2 class="side-h" id="runsH">Runs</h2><div id="runs"></div></section>
-</aside>
+</div></aside>
 <main id="mainContent" tabindex="-1" aria-label="Run">
   <section id="homePane" class="homepane" aria-labelledby="homeH"><h2 id="homeH">Which ticket should I test?</h2><p class="mute">Enter a Redmine number or a Jira key under New run and press Fetch ticket. I read the ticket and its related tickets first. Nothing starts until you press Start run or Plan only.</p><ol id="firstSteps" class="firststeps" hidden><li><b>Fetch a ticket.</b> Type a Redmine number or a Jira key under New run.</li><li><b>Check the plan.</b> I draft the test cases and ask before anything runs.</li><li><b>Watch the run.</b> Questions show at the top of the run; the report comes at the end.</li></ol><p id="firstSet" class="mute" hidden>First time here? Check the model server and your tracker in <a href="#settings" onclick="event.preventDefault();toggleSettings()">Settings</a>.</p><div id="homeCardSlot"></div></section>
   <div class="head"><div><h2 id="title" aria-live="polite">Pick a run or start one</h2><ol id="stepper" class="stepper" aria-label="Progress"></ol><div id="sub" class="mute"></div></div>
@@ -430,6 +432,9 @@ async function apiRead(r){const ct=(r.headers.get('content-type')||'').toLowerCa
  if(j===null||typeof j!='object'){const er=new Error(`The server sent an unexpected reply (${ct.split(';')[0]||'no content type'}, not JSON). Nothing was changed on this page.`);er.status=r.status;throw er}
  return j}
 async function apiFetch(p,init){let r;try{r=await fetch(p,init)}catch(e){netFail();const er=new Error("Can't reach the qa-agent server. Is agent_tester web still running?");er.network=true;throw er}netOk();return apiRead(r)}
+// List endpoints must answer with a list; anything else (a proxy's {}, a half-started server) is a plain error (UI-31).
+function asList(x,what){if(!Array.isArray(x))throw new Error(`The server sent an unexpected reply instead of the ${what}. Nothing was changed on this page.`);return x}
+const arr=x=>Array.isArray(x)?x:[];
 async function startJob(b){const j=await api('/api/start',b);if(!j||!j.id)throw new Error('The server did not start the run (its reply had no job id). Nothing is running.');return j}
 // ---- views: home (New run + runs), run, settings. Below 1024 px only one shows at a time. ----
 function placeCard(){const c=$('#ticketCard');if(!c)return;const slot=(!narrow()&&document.body.dataset.view==='home')?$('#homeCardSlot'):$('#asideCardSlot');if(slot&&c.parentElement!==slot)slot.appendChild(c)}
@@ -439,7 +444,9 @@ function writeHash(){if(!hashReady)return;const t=document.querySelector('#tabBa
  if(location.hash!==h)history.replaceState(null,'',h||location.pathname+location.search)}
 // Deep links: #run=<id>&tab=<tab> (UI-14).
 addEventListener('hashchange',()=>{if(/^#knowledge/.test(location.hash))return goLib('know');if(/^#memory/.test(location.hash))return goLib('mem');const m=location.hash.match(/run=([\w-]+)/);if(m&&m[1]!==cur)openRun(m[1]);const t=location.hash.match(/tab=(\w+)/);if(t){const b=$('#tab-'+t[1]);if(b)b.click()}});
-function landmarks(){const a=$('#sideCol');if(!a)return;if(narrow()&&document.body.dataset.view==='home')a.setAttribute('role','main');else a.removeAttribute('role')}
+function landmarks(){const a=$('#sideCol'),w=$('#sideMain');if(!a||!w)return;const L='New run and runs';
+ if(narrow()&&document.body.dataset.view==='home'){a.setAttribute('role','none');a.removeAttribute('aria-label');w.setAttribute('role','main');w.setAttribute('aria-label',L)}
+ else{a.removeAttribute('role');a.setAttribute('aria-label',L);w.removeAttribute('role');w.removeAttribute('aria-label')}}
 function setView(v){document.body.dataset.view=v;const lib=v==='know'||v==='mem',lm=$('#libMain'),mc=$('#mainContent');
  if(lm){lm.style.display=lib?'':'none';$('#know').hidden=v!=='know';$('#mem').hidden=v!=='mem';$('#libH').textContent=v==='mem'?'Memory':'Knowledge';
   $('#libSub').textContent=v==='mem'?'Notes the agent keeps between runs. Proposed ones wait for your approval before runs use them.':'What the agent learned about each app (learned.md), and the hand-written facts. Edits apply to the next run.'}
@@ -493,7 +500,7 @@ function runFocusRestore(k){if(!k||document.contains(k.el)&&k.el===document.acti
 // First run: no runs yet. The home pane says how to start and the ticket field gets focus once.
 function firstRun(on){document.body.classList.toggle('first-run',on);const h=$('#homeH');if(h)h.textContent=on?'Fetch a ticket to start':'Which ticket should I test?';
  $('#firstSteps').hidden=!on;$('#firstSet').hidden=!on;if(on&&!firstRun.done&&document.body.dataset.view==='home'&&(document.activeElement===document.body||!document.activeElement)){firstRun.done=true;$('#task').focus({preventScroll:true})}}
-async function loadRuns(){try{const rs=await api('/api/runs');const ids=new Set(rs.map(r=>r.id));sel=new Set([...sel].filter(x=>ids.has(x)));
+async function loadRuns(){try{const rs=asList(await api('/api/runs'),'runs list');const ids=new Set(rs.map(r=>r.id));sel=new Set([...sel].filter(x=>ids.has(x)));
  const bar=`<div class="runbar"><label class="chk"><input type="checkbox" ${rs.length&&sel.size==rs.length?'checked':''} onchange="selAll(this.checked)"> select all</label><span style="flex:1"></span>${sel.size?`<button class="dan sm" onclick="delSel()">${ic('trash')}Delete ${sel.size}</button>`:''}</div>`;
  window._runs=rs;const fk=runFocusKey();
  firstRun(!rs.length);setHTML('#runs',(rs.length?bar:'')+rs.map(runCardHtml).join('')||'<div class="empty">No runs yet. Fetch a ticket above to start one.</div>');runFocusRestore(fk)}
@@ -583,7 +590,7 @@ async function goToAsk(){if(typeof SET!='undefined'&&SET.open&&!(await leaveSett
  $('#askNote').hidden=true;setTimeout(()=>{const b=$('#askBox');if(b)b.scrollIntoView({block:'nearest'});const a=$('#ans')||$('#askBox button.pri');if(a)a.focus({preventScroll:true})},350)}
 async function pollJob(){try{
  // Pick up a run started or resumed elsewhere (another tab, Resume) so its questions always show here.
- if(!job||!job.running){const js=await api('/api/jobs');const r=js.find(x=>x.running);if(r&&(!job||r.id!==job.id)){job=r;outLen=0;jobOut='';jobBase=''}}
+ if(!job||!job.running){const js=asList(await api('/api/jobs'),'jobs list');const r=js.find(x=>x.running);if(r&&(!job||r.id!==job.id)){job=r;outLen=0;jobOut='';jobBase=''}}
  if(!job)return;const j=await api(`/api/jobs/${job.id}/out?since=${outLen}`);outLen=j.len;job=j;jobOut+=j.out;
  // Never pull the user off the run they are looking at. Show the job's run only when nothing is open yet
  // (just started), or when the run is waiting for the user's answer or approval.
@@ -699,7 +706,7 @@ async function refresh(){document.body.classList.toggle('no-run',!cur);if(!cur)r
  const key=JSON.stringify(d);if(key!==lastDetail){lastDetail=key;try{render(d)}catch(e){console.error('render',e)}}
  if(!(job&&job.running&&job.run_dir===cur)){try{const k=await api(`/api/runs/${cur}/console`);savedCon[cur]=k.text||''}catch(e){}}showConsole();try{setHTML('#runNote',runNoteHtml(d))}catch(e){console.error('note',e)}
  try{const t=await api(`/api/runs/${cur}/trace?since=${traceNext}`);if(!traceNext){blocks=[];openBlock=null}
-  if(t.lines.length){for(const ln of t.lines){try{addEvent(ln)}catch(e){console.error('event',e,ln)}}traceNext=t.next}drawBlocks()}catch(e){console.error('trace',e)}}
+  const lines=arr(t.lines);if(lines.length){for(const ln of lines){try{addEvent(ln)}catch(e){console.error('event',e,ln)}}traceNext=t.next}drawBlocks()}catch(e){console.error('trace',e)}}
 const isLive=()=>!!(curLive||(job&&job.running&&job.run_dir===cur));
 async function qreq(o){try{await api(`/api/runs/${cur}/queue`,o);lastDetail='';await refresh()}catch(e){toastErr(e)}}
 function acctOptions(d){const m=[];for(const r of ((d.plan||{}).requirements||[])){const p=String(r.key||'').split('.');if(p[0]=='account'&&p.length>=3)m.push(p[1]+'|'+p.slice(2).join('.'))}return [...new Set(m)]}
@@ -731,13 +738,13 @@ function runNoteHtml(d){const s=d.summary||{};if(s.status=='running'||(job&&job.
  const lines=String(savedCon[cur]||'').split('\n').filter(l=>/error|could not|did not|failed|refused|not found|timed out|\b5\d\d\b|\b404\b/i.test(l));const why=lines.slice(-2).join('\n')||s.last||'';
  return `<div class="failpanel" role="alert"><b>${s.phase=='stopped_at_gate'?'This run stopped at the plan gate':'This run stopped before it had a plan'}</b>${why?`<div class="err">${esc(why)}</div>`:''}<div><button type="button" class="pri" onclick="rerun({})">${ic('redo')}Start again</button>${s.phase=='stopped_at_gate'?'':'<button type="button" onclick="toggleSettings()" title="The model address, key and timeouts live in Settings">Check Settings</button>'}</div></div>`}
 function tabTo(p){const t=$('#tab-'+p);if(t)t.click()}
-function render(d){const res=d.results||{};setHTML('#runNote',runNoteHtml(d));setHTML('#queueBox',queueHtml(d));setHTML('#guideNotes',guideHtml(d));d.shots=d.shots||[];d.reports=d.reports||[];d.action_log=d.action_log||[];
+function render(d){const res=d.results||{};setHTML('#runNote',runNoteHtml(d));setHTML('#queueBox',queueHtml(d));setHTML('#guideNotes',guideHtml(d));d.shots=arr(d.shots);d.reports=arr(d.reports);d.action_log=arr(d.action_log);
  setHTML('#cases',((d.plan||{}).cases||[]).map(c=>{const r=res[c.id]||{};return `<div class="case"><h3><span>${esc(c.id)}</span><span class="grow">${esc(c.title)}</span> ${r.verdict?vpill(r.verdict):'<span class="pill pending">pending</span>'} ${attemptsHtml(d,c.id)} ${isLive()&&r.verdict?`<button class="sm" onclick="qreq({op:'redo',case:'${esc(c.id)}',mode:'after_current'})" title="Run this case again after the case that is running">${ic('redo')}Redo</button><button class="sm" onclick="qreq({op:'redo',case:'${esc(c.id)}',mode:'now'})" title="Pause the running case at its next step, redo this one, then continue the paused case">Redo now</button>`:`<button class="sm" onclick="rerun({cases:'${esc(c.id)}'})" title="Rerun only this case with the same plan">${ic('redo')}Rerun</button>`}</h3>
  <ol>${(c.steps||[]).map(st=>typeof st=='string'?`<li>${esc(st)}</li>`:`<li>[${esc(st.app)}] ${esc(st.text)} ${st.inferred?'<span class="inf">inferred</span>':''} ${st.changes_data?'<span class="chg">changes data</span>':''}</li>`).join('')}</ol>
  <div><b>Expected:</b> ${esc(c.expected)}</div>${r.actual?`<div><b>Actual:</b> ${esc(r.actual)}</div>`:''}${r.note?`<div><b>Notes:</b> ${esc(r.note)}</div>`:''}
  ${r.values&&Object.keys(r.values).length?`<div><b>Values:</b> ${Object.entries(r.values).map(([k,v])=>`${esc(k)}=<code>${esc(typeof v=='object'?v.value??JSON.stringify(v):v)}</code>`).join(' ')}</div>`:''}</div>`}).join('')||'<div class="empty">No plan yet.</div>');
  setHTML('#shots',d.shots.length?`<div class="shots">${d.shots.slice().reverse().map(n=>`<div class="shotbox"><button type="button" class="thumb" aria-label="Open screenshot ${esc(n)}" data-n="${esc(n)}" onclick="zoom(this.querySelector('img').src,this.dataset.n)"><img loading="lazy" alt="" src="/api/runs/${cur}/file?path=shots/${encodeURIComponent(n)}"></button><button class="x sm icon dan" title="Delete screenshot" aria-label="Delete screenshot ${esc(n)}" data-n="${esc(n)}" onclick="delShot(this.dataset.n)">${ic('trash')}</button><div class="mute">${esc(n)}</div></div>`).join('')}</div>`:'<div class="empty">No screenshots yet.</div>');
- setHTML('#log',(d.action_log||[]).length?`<div class="tscroll"><table><tr><th>#</th><th>Case</th><th>App</th><th>Action</th><th>Step</th><th>Approval</th><th>Outcome</th></tr>${d.action_log.slice().reverse().map(a=>`<tr><td>${a.seq}</td><td>${esc(a.case_id)}</td><td>${esc(a.app)}</td><td><code>${esc(a.tool)}</code> ${a.inferred?'<span class="inf">inferred</span>':''}<div class="mute">${esc(JSON.stringify(a.args||{}).slice(0,140))}</div></td><td>${esc(a.plan_step??'')}</td><td>${esc(a.approval)}</td><td>${esc(a.outcome)}${a.deviation?`<div class="mute">${esc(a.deviation)}</div>`:''}</td></tr>`).join('')}</table></div>`:'<div class="empty">No actions yet.</div>');
+ setHTML('#log',(d.action_log||[]).length?`<div class="tscroll" tabindex="0" role="region" aria-label="Action log table"><table><tr><th>#</th><th>Case</th><th>App</th><th>Action</th><th>Step</th><th>Approval</th><th>Outcome</th></tr>${d.action_log.slice().reverse().map(a=>`<tr><td>${a.seq}</td><td>${esc(a.case_id)}</td><td>${esc(a.app)}</td><td><code>${esc(a.tool)}</code> ${a.inferred?'<span class="inf">inferred</span>':''}<div class="mute">${esc(JSON.stringify(a.args||{}).slice(0,140))}</div></td><td>${esc(a.plan_step??'')}</td><td>${esc(a.approval)}</td><td>${esc(a.outcome)}${a.deviation?`<div class="mute">${esc(a.deviation)}</div>`:''}</td></tr>`).join('')}</table></div>`:'<div class="empty">No actions yet.</div>');
  greyTabs(d);const rep=d.reports.find(n=>n=='report.html');
  setHTML('#report',(d.reports.length?`<div class="row rbar" style="margin-bottom:10px;flex-wrap:wrap">${d.reports.map(n=>`<a href="/api/runs/${cur}/file?path=${encodeURIComponent(n)}" target="_blank"><button>${esc(n)}</button></a>`).join('')}</div>`:'')+(canRep(d)?`<div class="row rbar" style="margin-bottom:10px"><button id="repBtn" onclick="buildReport()" title="Build the report from the cases finished so far; the rest show as not run">${ic('doc')}${rep?'Rebuild report':'Build report from finished cases'}</button><span class="mute">${rep&&d.summary.status=='paused'?'This report covers only the cases finished before the run stopped.':''}</span></div>`:'')+(rep?`<iframe src="/api/runs/${cur}/file?path=report.html&t=${repT}"></iframe>`:`<div class="empty">${canRep(d)?'This run stopped before the end. Build a report of the cases it finished with the button above.':'The report appears here when the run finishes.'}</div>`))}
 function greyTabs(d){const emp={cases:!((d.plan||{}).cases||[]).length,shots:!(d.shots||[]).length,log:!(d.action_log||[]).length,report:!(d.reports||[]).length&&!canRep(d)};
@@ -754,13 +761,13 @@ $('#zoom').addEventListener('close',()=>{if(zoomFrom&&document.contains(zoomFrom
 $('#zoom').addEventListener('click',e=>{if(e.target===e.currentTarget)e.currentTarget.close()});
 [['#execBtn','play'],['#resumeBtn','play'],['#rerunAll','redo'],['#rerunFailed','redo'],['#jiraSendBtn','doc'],['#stopBtn','stop']].forEach(([q,n])=>$(q).insertAdjacentHTML('afterbegin',ic(n)));document.querySelector('#rerunBtns button:last-child').insertAdjacentHTML('afterbegin',ic('plan'));
 async function checkStale(){let st=false;try{st=(await api('/api/version')).stale}catch(e){st=/older than the page/.test(e.message)}$('#staleBar').style.display=st?'':'none'}checkStale();setInterval(checkStale,60000);
-(async()=>{try{const js=await api('/api/jobs');job=js.find(j=>j.running)||null}catch(e){}pollJob();loadRuns()})();
+(async()=>{try{const js=asList(await api('/api/jobs'),'jobs list');job=js.find(j=>j.running)||null}catch(e){}pollJob();loadRuns()})();
 $('#live').addEventListener('scroll',e=>e.target._stick=nearBottom(e.target));setInterval(pollJob,1000);setInterval(refresh,2000);setInterval(loadRuns,5000);
 
 // Knowledge: one draft per pack, kept while you switch views or the list reloads; leaving the page warns (UI-13).
 let know=[],knowEdit=null,knowDraft={};
 function knowDirty(){if(knowEdit==null||knowDraft[knowEdit]==null)return false;const k=know.find(x=>x.pack===knowEdit);return !k||knowDraft[knowEdit]!==k.learned}
-async function loadKnow(){try{know=await api('/api/knowledge');if(!Array.isArray(know))throw new Error('The server sent an unexpected reply.')}catch(e){know=[];$('#know').innerHTML=`<div class="empty err" role="alert"><span>Couldn't load Knowledge: ${esc(e.message||e)}</span><button type="button" class="sm" onclick="loadKnow()">Retry</button></div>`;return}drawKnow()}
+async function loadKnow(){try{know=asList(await api('/api/knowledge'),'Knowledge list')}catch(e){know=[];$('#know').innerHTML=`<div class="empty err" role="alert"><span>Couldn't load Knowledge: ${esc(e.message||e)}</span><button type="button" class="sm" onclick="loadKnow()">Retry</button></div>`;return}drawKnow()}
 function knowHead(h){const i=h.lastIndexOf(':');return i<0?{area:h.trim(),app:''}:{area:h.slice(0,i).trim(),app:h.slice(i+1).trim()}}
 function knowStart(i){const k=know[i];if(!k)return;knowEdit=k.pack;if(knowDraft[k.pack]==null)knowDraft[k.pack]=k.learned||'';drawKnow();const t=$('#knowText');if(t)t.focus()}
 async function knowCancel(){if(knowDirty()&&!await confirmDialog({title:'Discard this draft?',body:'Your unsaved changes to learned.md are lost.',confirmLabel:'Discard',cancelLabel:'Keep editing',danger:true}))return;
@@ -780,14 +787,14 @@ addEventListener('beforeunload',e=>{if(knowDirty()){e.preventDefault();e.returnV
 function togSel(id,on){on?sel.add(id):sel.delete(id);loadRuns()}
 function selAll(on){sel=on?new Set((window._runs||[]).map(r=>r.id)):new Set();loadRuns()}
 async function delSel(){if(!await confirmDialog({title:`Delete ${sel.size} run${sel.size==1?'':'s'}?`,body:`Delete ${sel.size} run(s) with their screenshots and reports? This can't be undone.`,confirmLabel:`Delete ${sel.size}`,danger:true}))return;
- try{const r=await api('/api/runs/delete_many',{ids:[...sel]});if((r.skipped||[]).length)toast('Skipped (still running): '+r.skipped.join(', '),'warn');r.deleted=r.deleted||[];if(r.deleted.includes(cur))cur=null;sel.clear();loadRuns()}catch(e){toastErr(e,'Not deleted: ')}}
+ try{const r=await api('/api/runs/delete_many',{ids:[...sel]});r.skipped=arr(r.skipped);r.deleted=arr(r.deleted);if(r.skipped.length)toast('Skipped (still running): '+r.skipped.join(', '),'warn');if(arr(r.deleted).includes(cur))cur=null;sel.clear();loadRuns()}catch(e){toastErr(e,'Not deleted: ')}}
 async function delRun(id){if(!await confirmDialog({title:'Delete this run?',body:`Delete run ${id} with its screenshots and reports? This can't be undone.`,confirmLabel:'Delete run',danger:true}))return;
  try{await api(`/api/runs/${id}/delete`,{});if(cur==id){cur=null;location.hash='';location.reload()}else loadRuns()}catch(e){toastErr(e,'Not deleted: ')}}
 async function renameRun(id){const r=(window._runs||[]).find(x=>x.id==id)||{};const v=await promptDialog({title:'Rename run',label:'Label for this run (blank to clear)',value:r.label||'',confirmLabel:'Save'});if(v===null)return;
  try{await api(`/api/runs/${id}/label`,{label:v});loadRuns()}catch(e){toastErr(e,'Not renamed: ')}}
 async function delShot(n){if(!await confirmDialog({title:'Delete this screenshot?',body:n,confirmLabel:'Delete',danger:true}))return;try{await api(`/api/runs/${cur}/delete_shot`,{name:n});lastDetail=null;refresh()}catch(e){toastErr(e,'Not deleted: ')}}
 let mems=[],memEdit=null,memFilter='all';
-async function loadMem(){try{mems=await api('/api/memory');if(!Array.isArray(mems))throw new Error('The server sent an unexpected reply.')}catch(e){mems=[];$('#mem').innerHTML=`<div class="empty err" role="alert"><span>Couldn't load memory: ${esc(e.message||e)}</span><button type="button" class="sm" onclick="loadMem()">Retry</button></div>`;return}drawMem()}
+async function loadMem(){try{mems=asList(await api('/api/memory'),'memory list')}catch(e){mems=[];$('#mem').innerHTML=`<div class="empty err" role="alert"><span>Couldn't load memory: ${esc(e.message||e)}</span><button type="button" class="sm" onclick="loadMem()">Retry</button></div>`;return}drawMem()}
 function drawMem(){const st=['all','proposed','active','needs_recheck','retired'];
  const list=mems.filter(m=>memFilter=='all'||m.status==memFilter);
  $('#mem').innerHTML=`<div class="seg" role="group" aria-label="Show memories by status">${st.map(s=>`<button type="button" aria-pressed="${memFilter==s?'true':'false'}" onclick="memFilter='${s}';drawMem()">${s.replace('_',' ')}<span class="n">${s=='all'?mems.length:mems.filter(m=>m.status==s).length}</span></button>`).join('')}</div>`+
@@ -903,7 +910,7 @@ async function jiraDisconnect(){if(!await confirmDialog({title:'Disconnect Jira?
 function setPacks(){const ps=SET.packs;if(ps==null)return '<p class="mute">Loading packs\u2026</p>';if(!Array.isArray(ps))return `<p class="ferr">Couldn't load the packs: ${esc(ps.error||'unexpected reply')}</p>`;
  if(!ps.length)return '<p class="mute">No packs yet. Create one with <code>python -m agent_tester onboard &lt;project&gt;</code>.</p>';
  return ps.map(p=>{const rows=(p.apps||[]).flatMap(a=>{const es=Object.entries(a.envs||{});return (es.length?es:[['\u2014','']]).map(([e,u])=>`<tr><td>${esc(a.label)}</td><td>${esc(e)}</td><td>${u?`<code>${esc(u)}</code>`:'<span class="mute">not set</span>'}</td><td>${(a.accounts||[]).map(esc).join(', ')||'<span class="mute">none</span>'}</td></tr>`)}).join('');
-  return `<div class="pk"><div class="pkh"><b>${esc(p.name)}</b><span class="mute">${esc(p.slug)}</span>${(p.redmine_projects||[]).length?`<span class="chip">Redmine ${p.redmine_projects.map(esc).join(', ')}</span>`:''}${(p.jira_keys||[]).length?`<span class="chip">Jira ${p.jira_keys.map(esc).join(', ')}</span>`:''}</div>${p.error?`<p class="ferr">${esc(p.error)}</p>`:''}${rows?`<div class="tscroll"><table><tr><th>App</th><th>Environment</th><th>Address</th><th>Account roles</th></tr>${rows}</table></div>`:'<p class="mute">No apps in this pack yet.</p>'}</div>`}).join('')}
+  return `<div class="pk"><div class="pkh"><b>${esc(p.name)}</b><span class="mute">${esc(p.slug)}</span>${(p.redmine_projects||[]).length?`<span class="chip">Redmine ${p.redmine_projects.map(esc).join(', ')}</span>`:''}${(p.jira_keys||[]).length?`<span class="chip">Jira ${p.jira_keys.map(esc).join(', ')}</span>`:''}</div>${p.error?`<p class="ferr">${esc(p.error)}</p>`:''}${rows?`<div class="tscroll" tabindex="0" role="region" aria-label="Apps and environments of ${esc(p.name)}"><table><tr><th>App</th><th>Environment</th><th>Address</th><th>Account roles</th></tr>${rows}</table></div>`:'<p class="mute">No apps in this pack yet.</p>'}</div>`}).join('')}
 function setSection(sec){if(sec.custom)return `<section class="sec" id="sec_${sec.id}"><header><h3>${esc(sec.title)}</h3><span class="sp"></span><span class="pill cfg">Read-only</span></header><div class="bd">${sec.note?`<p class="mute" style="margin:0">${esc(sec.note)}</p>`:''}<div id="packsBody">${sec.custom()}</div></div></section>`;
  const fs=SET.data.groups.flatMap(g=>g.fields).filter(sec.pick);if(!fs.length)return '';
  if(sec.id==='jira')return `<section class="sec" id="sec_jira"><header><h3>${esc(sec.title)}</h3><span class="sp"></span>${setPill(sec)}</header><div class="bd">${setJiraSection(fs)}</div></section>`;

@@ -257,6 +257,9 @@ def knowledge() -> list[dict]:
                     "updated": lf.stat().st_mtime if lf.is_file() else None})
     return out
 STATIC = Path(__file__).with_name("index.html")
+# Files the page loads besides itself. An allowlist, so no path from the URL ever reaches the filesystem.
+# astryx-theme.css: the Astryx neutral theme tokens (MIT, Meta Platforms, Inc.; see static/ASTRYX-LICENSE).
+ASSETS = {"astryx-theme.css": (Path(__file__).with_name("static") / "astryx-theme.css", "text/css; charset=utf-8")}
 JOBS: dict[str, "Job"] = {}
 SECRET_WORDS = ("password", "secret", "token", "api key")
 
@@ -720,6 +723,11 @@ class Handler(BaseHTTPRequestHandler):
             q = {k: v[0] for k, v in parse_qs(u.query).items()}
             if not parts:
                 return self._send(200, STATIC.read_bytes(), "text/html; charset=utf-8")
+            if len(parts) == 2 and parts[0] == "static":
+                asset = ASSETS.get(parts[1])
+                if not asset or not asset[0].is_file():
+                    return self._send(404, {"error": "no such file"})
+                return self._send(200, asset[0].read_bytes(), asset[1])
             if parts == ["api", "runs"]:
                 ds = sorted((d for d in RUNS.iterdir() if d.is_dir() and not d.name.startswith(".")),
                             key=run_sort_key, reverse=True) if RUNS.exists() else []

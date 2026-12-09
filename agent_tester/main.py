@@ -18,6 +18,7 @@ import asyncio
 import json
 import logging
 import os
+import re
 import sys
 from datetime import datetime
 from pathlib import Path
@@ -796,7 +797,7 @@ def pack_for_report(settings, run_dir: Path, state, pack_slug: str | None = None
     root, slug = state.data.get("pack_root"), state.data.get("pack_slug")
     if root and (Path(root) / "pack.yaml").exists():
         return load_pack(Path(root)), ""
-    if slug and (settings.packs_dir / slug / "pack.yaml").exists():
+    if slug and re.fullmatch(r"[A-Za-z0-9][\w.-]*", str(slug)) and (settings.packs_dir / slug / "pack.yaml").exists():
         return load_pack(settings.packs_dir / slug), ""
     from .preflight.tracker import tracker_of
     task, proj = state.plan.task_id, None

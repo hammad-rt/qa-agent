@@ -165,6 +165,14 @@ class ReportRebuildWithoutTracker(unittest.TestCase):
         po.assert_not_called()
         self.assertTrue((self.run / "bug_drafts.json").exists())
 
+    def test_a_pack_slug_that_is_a_path_is_ignored(self):
+        st = RunState(self.run)
+        st.data["pack_slug"] = "../savostore"
+        st.save()
+        with mock.patch.object(M, "_project_of", side_effect=ConnectionError("down")):
+            pack, why = M.pack_for_report(self.settings, self.run, RunState(self.run))
+        self.assertIsNone(pack)
+
     def test_jira_key_needs_no_lookup(self):
         st = RunState(self.run)
         st.data["plan"]["task_id"] = "SAVO-7"

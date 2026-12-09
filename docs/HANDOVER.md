@@ -58,7 +58,7 @@ Laptop limits that matter: i7-1355U, 15 GB RAM with about 4 GB free, no CUDA, an
 8. Each tester turn (`agents/tester.py`) is a fresh ADK session with its own Playwright MCP browser and fixed tools. Callbacks enforce site limits, risky clicks, approvals, call and time limits, redaction, page-text caps and history pruning.
 9. The judge (`agents/judge.py`) sees the case brief, the action log built by code, recorded values and evidence names, but never the tester's opinions. It returns a `CaseResult`.
 10. A final read-only snapshot, a settings restore check, and leftover test data from the ledger are recorded.
-11. `report/builder.py` writes the HTML, PDF and JSON reports. `bug_drafts.py` writes the drafts, and `bugs --post` posts each one only after approval.
+11. `report/builder.py` writes the HTML, PDF and JSON reports. `bug_drafts.py` writes the drafts, and `bugs --post --allow-create-issues` posts each one only after approval (without the flag `--post` only previews).
 12. End of run: memory proposals wait for approval, and runs older than the retention limit are trimmed.
 
 ### 4.2 Modules
@@ -100,7 +100,7 @@ Laptop limits that matter: i7-1355U, 15 GB RAM with about 4 GB free, no CUDA, an
 .venv/bin/python -m agent_tester resume runs/<run folder> [--headed]
 .venv/bin/python -m agent_tester rerun 180974 --cases TC4,TC5      # reuses the last approved plan
 .venv/bin/python -m agent_tester report runs/<run folder>
-.venv/bin/python -m agent_tester bugs runs/<run folder> [--post]
+.venv/bin/python -m agent_tester bugs runs/<run folder> [--post --allow-create-issues]
 .venv/bin/python -m agent_tester correct runs/<run folder> TC4 PASS "why"
 .venv/bin/python -m agent_tester eval --project savostore [--live]
 .venv/bin/python -m unittest discover -s tests -t .               # 177 offline tests

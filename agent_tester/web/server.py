@@ -696,6 +696,26 @@ class Handler(BaseHTTPRequestHandler):
             return "cross-site request refused"
         return None
 
+    @staticmethod
+    def _needs_loopback(parts: list[str]) -> bool:
+        """Routes that start, answer, stop or delete work: only a page opened on this computer (Host is loopback) may call
+        them, so a DNS-rebinding page (Origin and Host both the attacker's name) is refused even though they match."""
+        if parts in (["api", "start"], ["api", "runs", "delete_many"]):
+            return True
+        return len(parts) == 4 and ((parts[:2] == ["api", "jobs"] and parts[3] in ("input", "stop"))
+                                    or (parts[:2] == ["api", "runs"] and parts[3] == "delete"))
+
+    def _refusal(self, parts: list[str]) -> str | None:
+        """Why a POST is refused before any route runs (None = fine). Every state-changing route goes through here once, so a
+        new route cannot be added unguarded: JSON from this page (a cross-site form can only send text/plain, urlencoded or
+        multipart without a preflight) and, for the risky ones, a loopback Host."""
+        why = self._local_json()
+        if why:
+            return why
+        if self._needs_loopback(parts) and not _loopback_host(self.headers.get("Host", "")):
+            return "this action is accepted from this computer only"
+        return None
+
     def do_PUT(self):
         try:
             parts = [p for p in urlparse(self.path).path.split("/") if p]
@@ -774,6 +794,9 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         try:
             parts = [p for p in urlparse(self.path).path.split("/") if p]
+            why = self._refusal(parts)        # before the body is read and before any route; per-route checks below are extra
+            if why:
+                return self._send(403, {"error": why})
             b = self._body()
             if len(parts) == 4 and parts[:2] == ["api", "memory"] and parts[2].isdigit():
                 r = memory_change(int(parts[2]), parts[3], str(b.get("text", "")))

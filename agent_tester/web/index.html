@@ -156,6 +156,11 @@ input[type=checkbox]{width:18px;height:18px;accent-color:var(--acc);cursor:point
 .kn .bar{display:flex;gap:8px;align-items:center;margin-bottom:8px;height:auto;background:none;overflow:visible;flex-wrap:wrap}.kn details{margin-top:14px}
 .kn pre{white-space:pre-wrap;overflow-wrap:anywhere}
 .runbar{display:flex;align-items:center;gap:8px;padding:4px 6px 6px}
+/* UI-04: run-select checkboxes get a 24 px target at desktop (44 px labels on touch, below) */
+input.rsel,.runbar input[type=checkbox]{width:24px;height:24px}.rselw{min-width:28px;min-height:28px}
+/* UI-28: a question waiting while its run is not on screen */
+.asknote{position:fixed;left:50%;transform:translateX(-50%);bottom:16px;z-index:60;display:flex;gap:10px;align-items:center;max-width:calc(100vw - 24px);padding:10px 12px 10px 14px;border-radius:var(--r);background:var(--warn-bg);color:var(--text);border:1px solid var(--warn);box-shadow:0 8px 24px rgba(0,0,0,.45)}.asknote{flex-wrap:wrap;width:min(560px,calc(100vw - 24px))}.asknote b{color:var(--warn);flex:1 0 100%}.asknote span{overflow-wrap:anywhere;flex:1 1 180px;min-width:0}
+button[aria-disabled=true]{opacity:.6;cursor:not-allowed}
 .racts{position:relative;display:inline-flex;flex:0 0 auto;margin-left:auto;opacity:0;transition:opacity var(--t)}
 .run:hover .racts,.run:focus-within .racts,.run.sel .racts,.run.is-run .racts,.racts.open{opacity:1}
 @media (hover:none){.racts{opacity:1}}
@@ -272,7 +277,7 @@ body[data-view=home] #mainContent>:not(#homePane){display:none}body[data-view=ho
   </nav>
 </header>
 <div class="shell">
-<aside aria-label="New run and runs">
+<aside id="sideCol" aria-label="New run and runs">
   <div class="new" id="newRun">
     <h2 class="side-h" id="newRunH">New run</h2>
     <label class="fl" for="task">Ticket</label>
@@ -317,6 +322,7 @@ body[data-view=home] #mainContent>:not(#homePane){display:none}body[data-view=ho
 </main>
 </div>
 <div id="staleBar" class="stalebar" role="alert" style="display:none">The web UI server is running older code than this page, so some choices (like &ldquo;Only this ticket&rdquo;) are ignored. When no run is going, stop <code>agent_tester web</code> and start it again.</div>
+<div id="askNote" class="asknote" role="alert" hidden><b>Waiting for your answer</b><span id="askNoteTxt"></span><button type="button" class="pri" id="askNoteBtn" onclick="goToAsk()">Answer</button></div>
 <div id="netBar" class="netbar" role="alert" hidden>Lost contact with the qa-agent server, retrying&hellip;</div>
 <div id="toasts" class="toasts" aria-live="polite"></div>
 <dialog id="dlg" class="dlg" aria-labelledby="dlgTitle" aria-describedby="dlgBody"><form method="dialog" onsubmit="event.preventDefault();$('#dlg').close('ok')"><h2 id="dlgTitle"></h2><p id="dlgBody"></p><label id="dlgField" hidden><span id="dlgLbl"></span><input id="dlgInput" autocomplete="off"></label><div class="acts"><button type="button" id="dlgCancel" onclick="$('#dlg').close('cancel')">Cancel</button><button type="submit" id="dlgOk" class="pri">OK</button></div></form></dialog>
@@ -375,9 +381,17 @@ function dlgOpen(o){const p=dlgQ.then(()=>new Promise(res=>{const d=$('#dlg'),pr
  $('#dlgTitle').textContent=o.title||'';$('#dlgBody').textContent=o.body||'';$('#dlgBody').hidden=!o.body;$('#dlgField').hidden=!ask;
  if(ask){$('#dlgLbl').textContent=o.label||'';inp.value=o.input||''}
  ok.textContent=o.confirmLabel||'OK';ok.className=o.danger?'dan':'pri';no.textContent=o.cancelLabel||'Cancel';no.hidden=!!o.alert;
- d.returnValue='';d.onclose=()=>{const v=d.returnValue==='ok';try{if(prev&&prev.focus&&document.contains(prev))prev.focus({preventScroll:true})}catch(e){}
+ d.returnValue='';d.onclose=()=>{const v=d.returnValue==='ok';try{focusBack(prev,o.returnTo)}catch(e){}
   res(ask?(v?inp.value:null):v)};
  d.showModal();(ask?inp:(o.danger?no:ok)).focus()}));dlgQ=p.catch(()=>{});return p}
+// Focus goes back where the dialog came from. A menu item that is now hidden (the run ⋯ menu closed) hands focus
+// to its menu button, found again by run id in case the list was redrawn meanwhile (UI-26).
+function focusable(el){return !!(el&&el.focus&&document.contains(el)&&el.getClientRects().length&&!el.disabled)}
+function runTrigger(el){const c=el&&el.closest&&el.closest('.run[data-id]');return c?c.dataset.id:null}
+function focusBack(prev,to){const id=runTrigger(prev);const t=typeof to=='function'?to():to;
+ if(focusable(t)){t.focus({preventScroll:true});return}if(!id&&focusable(prev)){prev.focus({preventScroll:true});return}
+ if(id){const b=document.querySelector(`.run[data-id="${CSS.escape(id)}"] .rmore`);if(focusable(b)){b.focus({preventScroll:true});return}}
+ const h=$('#runsH');if(h){h.tabIndex=-1;h.focus({preventScroll:true})}}
 const confirmDialog=o=>dlgOpen(typeof o=='string'?{title:o}:o);
 const promptDialog=o=>dlgOpen({...o,input:o.value||''});
 function toast(msg,kind,ms){const box=$('#toasts');if(!box)return;const t=document.createElement('div');t.className='toast '+(kind||'');
@@ -406,10 +420,11 @@ function writeHash(){if(!hashReady)return;const t=document.querySelector('#tabBa
  if(location.hash!==h)history.replaceState(null,'',h||location.pathname+location.search)}
 // Deep links: #run=<id>&tab=<tab> (UI-14).
 addEventListener('hashchange',()=>{const m=location.hash.match(/run=([\w-]+)/);if(m&&m[1]!==cur)openRun(m[1]);const t=location.hash.match(/tab=(\w+)/);if(t){const b=$('#tab-'+t[1]);if(b)b.click()}});
-function setView(v){document.body.dataset.view=v;setTimeout(()=>{placeCard();writeHash();if(typeof guideShow=='function')guideShow()});const m={home:'navNew',run:null,settings:'setBtn'};
+function landmarks(){const a=$('#sideCol');if(!a)return;if(narrow()&&document.body.dataset.view==='home')a.setAttribute('role','main');else a.removeAttribute('role')}
+function setView(v){document.body.dataset.view=v;landmarks();if(typeof job!='undefined')askNoteShow(job);setTimeout(()=>{placeCard();writeHash();if(typeof guideShow=='function')guideShow()});const m={home:'navNew',run:null,settings:'setBtn'};
  document.querySelectorAll('.topnav .nav-btn').forEach(b=>b.removeAttribute('aria-current'));const k=m[v];if(k&&$('#'+k))$('#'+k).setAttribute('aria-current','page')}
 function narrow(){return matchMedia('(max-width:1023px)').matches}
-matchMedia('(max-width:1023px)').addEventListener('change',()=>placeCard());
+matchMedia('(max-width:1023px)').addEventListener('change',()=>{placeCard();landmarks()});
 async function goNew(){if(typeof SET!='undefined'&&SET.open&&!(await leaveSettings()))return;setView('home');const t=$('#task');if(t){t.focus({preventScroll:true});t.scrollIntoView({block:'center'})}}
 async function goRuns(){if(typeof SET!='undefined'&&SET.open&&!(await leaveSettings()))return;setView('home');if(narrow())$('#runsSec').scrollIntoView({block:'start'});const f=$('#runs .run');if(f)f.focus({preventScroll:!narrow()});$('#navRuns').setAttribute('aria-current','page');$('#navNew').removeAttribute('aria-current')}
 async function goTab(p){if(typeof SET!='undefined'&&SET.open&&!(await leaveSettings()))return;setView('run');const t=$('#tab-'+p);if(t){t.click();t.focus()}document.querySelectorAll('.topnav .nav-btn').forEach(b=>b.removeAttribute('aria-current'));const n={know:'navKnow',mem:'navMem'}[p];if(n)$('#'+n).setAttribute('aria-current','page')}
@@ -444,17 +459,24 @@ function runActive(r){return ['new','planning','running','stuck'].includes(r.sta
 function runCardHtml(r){const live=r.status==='running';
  const del=runActive(r)?`<button type="button" role="menuitem" class="dan" disabled title="Can't delete while this run is running" aria-label="Delete run (unavailable while running)">${ic('trash')}Delete</button>`
   :`<button type="button" role="menuitem" class="dan" title="Delete" aria-label="Delete run" onclick="event.stopPropagation();closeRunMenus();delRun('${r.id}')">${ic('trash')}Delete</button>`;
- return `<div class="run ${r.id==cur?'sel':''}${live?' is-run':''}" onclick="if(!event.target.closest('button,input,label,.rmenu'))openRun('${r.id}')"><div class="t"><label class="rselw" onclick="event.stopPropagation()"><input type="checkbox" class="rsel" aria-label="Select run #${esc(r.task)}" ${sel.has(r.id)?'checked':''} onclick="event.stopPropagation();togSel('${r.id}',this.checked)"></label><button type="button" class="ropen" ${r.id==cur?'aria-current="true"':''} aria-label="Open run #${esc(r.task)}, ${esc(stLabel(r.status,r.phase))}${r.label?', '+esc(r.label):''}" onclick="openRun('${r.id}')"><span class="tid" title="#${esc(r.task)}">#${esc(r.task)}</span></button><span class="tpills"><span class="pill ${r.status}" title="${esc(stLabel(r.status,r.phase))}">${esc(stLabel(r.status,r.phase))}</span></span><span class="racts"><button type="button" class="sm icon ghost rmore" title="Run actions" aria-label="Run actions" aria-haspopup="menu" aria-expanded="false" onclick="event.stopPropagation();togRunMenu(this)" onkeydown="runMenuKey(event,this)">⋯</button><div class="rmenu" role="menu" aria-label="Run actions" onkeydown="runMenuKey(event,this.parentElement.querySelector('.rmore'))"><button type="button" role="menuitem" title="Rename" aria-label="Rename run" onclick="event.stopPropagation();closeRunMenus();renameRun('${r.id}')">${ic('edit')}Rename</button>${del}</div></span></div>${r.label?`<div class="lbl" title="${esc(r.label)}">${esc(r.label)}</div>`:''}${progress(r.counts,r.cases)}<div class="mute">${esc(r.env||'')} · ${r.done}/${r.cases} cases${r.current?` · now <b>${esc(String(r.current).split('.').slice(-1)[0])}</b>`:''} · ${esc((r.started||'').replace('T',' ').slice(0,16))}</div><div>${pills(r.counts)}</div></div>`}
+ return `<div class="run ${r.id==cur?'sel':''}${live?' is-run':''}" data-id="${esc(r.id)}" onclick="if(!event.target.closest('button,input,label,.rmenu'))openRun('${r.id}')"><div class="t"><label class="rselw" onclick="event.stopPropagation()"><input type="checkbox" class="rsel" aria-label="Select run #${esc(r.task)}" ${sel.has(r.id)?'checked':''} onclick="event.stopPropagation();togSel('${r.id}',this.checked)"></label><button type="button" class="ropen" ${r.id==cur?'aria-current="true"':''} aria-label="Open run #${esc(r.task)}, ${esc(stLabel(r.status,r.phase))}${r.label?', '+esc(r.label):''}" onclick="openRun('${r.id}')"><span class="tid" title="#${esc(r.task)}">#${esc(r.task)}</span></button><span class="tpills"><span class="pill ${r.status}" title="${esc(stLabel(r.status,r.phase))}">${esc(stLabel(r.status,r.phase))}</span></span><span class="racts"><button type="button" class="sm icon ghost rmore" title="Run actions" aria-label="Run actions" aria-haspopup="menu" aria-expanded="false" onclick="event.stopPropagation();togRunMenu(this)" onkeydown="runMenuKey(event,this)">⋯</button><div class="rmenu" role="menu" aria-label="Run actions" onkeydown="runMenuKey(event,this.parentElement.querySelector('.rmore'))"><button type="button" role="menuitem" title="Rename" aria-label="Rename run" onclick="event.stopPropagation();closeRunMenus();renameRun('${r.id}')">${ic('edit')}Rename</button>${del}</div></span></div>${r.label?`<div class="lbl" title="${esc(r.label)}">${esc(r.label)}</div>`:''}${progress(r.counts,r.cases)}<div class="mute">${esc(r.env||'')} · ${r.done}/${r.cases} cases${r.current?` · now <b>${esc(String(r.current).split('.').slice(-1)[0])}</b>`:''} · ${esc((r.started||'').replace('T',' ').slice(0,16))}</div><div>${pills(r.counts)}</div></div>`}
+// A redraw of the runs list replaces its buttons: keep keyboard focus on the same control of the same run.
+function runFocusKey(){const a=document.activeElement;if(!a||!$('#runs').contains(a))return null;const id=runTrigger(a);if(!id)return null;
+ return {id,cls:a.classList.contains('rmore')?'.rmore':a.classList.contains('rsel')?'.rsel':a.getAttribute('role')=='menuitem'?'.rmore':'.ropen',el:a}}
+function runFocusRestore(k){if(!k||document.contains(k.el)&&k.el===document.activeElement)return;const b=document.querySelector(`.run[data-id="${CSS.escape(k.id)}"] ${k.cls}`);
+ if(focusable(b))b.focus({preventScroll:true});else{const n=document.querySelector('#runs .ropen');if(n)n.focus({preventScroll:true})}}
 async function loadRuns(){try{const rs=await api('/api/runs');const ids=new Set(rs.map(r=>r.id));sel=new Set([...sel].filter(x=>ids.has(x)));
  const bar=`<div class="runbar"><label class="chk"><input type="checkbox" ${rs.length&&sel.size==rs.length?'checked':''} onchange="selAll(this.checked)"> select all</label><span style="flex:1"></span>${sel.size?`<button class="dan sm" onclick="delSel()">${ic('trash')}Delete ${sel.size}</button>`:''}</div>`;
- window._runs=rs;
- setHTML('#runs',(rs.length?bar:'')+rs.map(runCardHtml).join('')||'<div class="empty">No runs yet. Fetch a ticket above to start one.</div>')}
+ window._runs=rs;const fk=runFocusKey();
+ setHTML('#runs',(rs.length?bar:'')+rs.map(runCardHtml).join('')||'<div class="empty">No runs yet. Fetch a ticket above to start one.</div>');runFocusRestore(fk)}
  catch(e){setHTML('#runs',`<div class="empty err" role="alert"><span>Couldn't load the runs: ${esc(e.message||e)}</span><button type="button" class="sm" onclick="loadRuns()">Retry</button></div>`)}}
 function openRun(id){setView('run');setTimeout(writeHash);if(cur!==id){cur=id;showConsole();traceNext=0;blocks=[];openBlock=null;$('#events').innerHTML='';}loadRuns();refresh()}
 function headedOpt(){return!!($('#headed')&&$('#headed').checked)}
 const SRC_KEY='qa-agent.ticketSource';
 let sourceLocked=false,fetchedTicket=null,jiraHint=null,fetchBad=null;
-function startGate(){const bad=fetchBad!==null&&fetchBad===String($('#task').value||'').trim();['#startBtn','#planBtn'].forEach(q=>{const b=$(q);if(!b)return;b.setAttribute('aria-disabled',bad?'true':'false');b.title=bad?'The last fetch of this ticket failed. Fetch it again first.':(q=='#planBtn'?'Draft the plan and answer its questions without testing. The next Start run of the same task and environment continues from this plan.':'')})}
+function startGate(){const bad=fetchBad!==null&&fetchBad===String($('#task').value||'').trim(),going=!!(job&&job.running);
+ if(!going&&start.wasBusy){start.wasBusy=false;if(/already going|still going/i.test($('#startErr').textContent))$('#startErr').textContent=''}if(going)start.wasBusy=true;
+ ['#startBtn','#planBtn'].forEach(q=>{const b=$(q);if(!b)return;const busy=going||!!start.busy;b.setAttribute('aria-disabled',bad||busy?'true':'false');if(busy)b.setAttribute('aria-busy','true');else b.removeAttribute('aria-busy');b.title=busy?BUSY:bad?'The last fetch of this ticket failed. Fetch it again first.':(q=='#planBtn'?'Draft the plan and answer its questions without testing. The next Start run of the same task and environment continues from this plan.':'')})}
 function guessSource(v){v=String(v||'').trim().replace(/^#/,'');if(/^[A-Za-z][A-Za-z0-9_]+-\d+$/.test(v))return'jira';if(/^\d+$/.test(v))return'redmine';return null}
 function onSourceChange(){sourceLocked=true;try{localStorage.setItem(SRC_KEY,$('#source').value)}catch(e){}fetchedTicket=null;hideTicket();renderSourceHint()}
 function onTaskInput(){const g=guessSource($('#task').value);if(g&&!sourceLocked){$('#source').value=g;try{localStorage.setItem(SRC_KEY,g)}catch(e){}}
@@ -498,11 +520,11 @@ function showTicket(d){const comments=(d.comments||[]).map(c=>`<li>${esc(c)}</li
  const age=d.age_s!=null?`<div class="mute" style="margin-top:8px">Fetched ${d.age_s}s ago. Start uses this copy for ${Math.round(d.ttl_s||0)}s, then fetches again.</div>`:'';
  $('#ticketCard').style.display='';
  setHTML('#ticketCard',`<h3>${esc(d.subject||'(no title)')}</h3><div class="meta">${esc((d.source||'')+' · '+d.id)}${d.project?' · '+esc(d.project):''}${d.status?' · '+esc(d.status):''}</div>${env}<div class="envline">${tcl}</div>${d.description?`<div class="body">${esc(d.description)}</div>`:''}${comments?`<h4>Comments</h4><ul>${comments}</ul>`:''}${atts?`<div class="atts">Attachments: ${atts}</div>`:''}${parent}${relBlock}${age}`)}
-async function start(dry){$('#startErr').textContent='';const btn=dry?$('#planBtn'):$('#startBtn');if(btn&&btn.getAttribute('aria-disabled')==='true'){$('#startErr').textContent='The last fetch of this ticket failed. Fetch it again before starting.';return}
+async function start(dry){$('#startErr').textContent='';const btn=dry?$('#planBtn'):$('#startBtn');if(start.busy)return;if(job&&job.running){$('#startErr').textContent=BUSY;return}if(btn&&btn.getAttribute('aria-disabled')==='true'){$('#startErr').textContent='The last fetch of this ticket failed. Fetch it again before starting.';return}
  if(!String($('#task').value||'').trim()){$('#startErr').textContent='Enter a Redmine task number or a Jira key first.';$('#task').focus();return}
- if(start.busy)return;start.busy=true;['#startBtn','#planBtn'].forEach(q=>{$(q).disabled=true;$(q).setAttribute('aria-busy','true')});const old=btn.lastChild.textContent;btn.lastChild.textContent='Starting\u2026';
+ start.busy=true;startGate();const old=btn.lastChild.textContent;btn.lastChild.textContent='Starting\u2026';
  try{job=await startJob({task:$('#task').value,tracker:$('#source').value,env:$('#env').value,cases:$("#caseIds").value,cases_file:$('#casesFile').value,dry_run:dry,subtasks:$('#scope').value!=='only',headed:headedOpt()});outLen=0;jobOut='';jobBase='';cur=null;$('#events').innerHTML='';$('#title').textContent='Starting #'+$('#task').value+'…';setView('run');pollJob()}catch(e){$('#startErr').textContent=e.message}
- finally{start.busy=false;btn.lastChild.textContent=old;['#startBtn','#planBtn'].forEach(q=>{$(q).disabled=false;$(q).removeAttribute('aria-busy')})}}
+ finally{start.busy=false;btn.lastChild.textContent=old;startGate()}}
 async function rerun(o){if(!cur)return;if(job&&job.running){toast(BUSY,'warn');return}
  const what=o.cases?'Rerun case '+o.cases+' with this plan?':o.failed?'Rerun the cases that did not pass?':$('#rerunAll').dataset.mode=='start'?'Start this task again (it stopped before planning)?':'Rerun all cases from the start with this plan?';if(!await confirmDialog({title:what,confirmLabel:o.cases?'Rerun case':o.failed?'Rerun not passed':'Rerun'}))return;
  try{const b=o.failed?await baseFor(cur):'';job=await startJob({rerun:cur,...o,headed:headedOpt()});outLen=0;jobOut='';jobBase=b;cur=null;$('#events').innerHTML='';$('#title').textContent='Rerunning…';pollJob()}catch(e){toastErr(e)}}
@@ -524,15 +546,23 @@ function approvalCard(p){if(!/\[y\/N\]:?\s*$/i.test(p||''))return '';
  return `<div class="ask appr" style="flex-direction:column;align-items:stretch"><div style="font-weight:600;display:flex;gap:8px;align-items:center">${ic('alert')}${code?'New tool requested':'Approval needed'}</div><div style="white-space:pre-wrap">${esc(head.trim())}</div>${code?`<pre style="max-height:320px;overflow:auto;background:#0b0e14;padding:8px;border-radius:6px;margin:4px 0">${esc(code)}</pre>`:''}<div style="white-space:pre-wrap">${esc(tail.trim())}</div><div style="display:flex;gap:8px;justify-content:flex-end"><button class="dan" onclick="decide('n')">Decline</button><button class="pri" onclick="decide('y')">Approve</button></div></div>`}
 async function decide(v){try{await api(`/api/jobs/${job.id}/input`,{text:v})}catch(e){if(e.status==409||/no job/.test(e.message||'')){toast('Already answered.')}else{toastErr(e,'Not sent: ');return}}$('#askBox').innerHTML='';$('#askBox').dataset.p=''}
 async function answer(){const i=$('#ans');try{await api(`/api/jobs/${job.id}/input`,{text:i.value})}catch(e){if(e.status==409||/no job/.test(e.message||'')){toast('Already answered.')}else{toastErr(e,'Not sent: ');return}}$('#askBox').innerHTML='';$('#askBox').dataset.p=''}
+// The question card lives in the run view. Anywhere else (Settings, another run, a phone on Home) a pinned notice
+// says a question is waiting and takes you to it (UI-28).
+function askNoteShow(j){const n=$('#askNote');if(!n)return;const v=document.body.dataset.view;
+ const away=!!(j&&j.running&&j.waiting)&&(v!=='run'||(j.run_dir&&cur!==j.run_dir));n.hidden=!away;
+ if(away)$('#askNoteTxt').textContent=String(j.prompt||'').split('\n').filter(Boolean).slice(-1)[0].slice(0,140)}
+async function goToAsk(){if(typeof SET!='undefined'&&SET.open&&!(await leaveSettings()))return;const d=job&&job.run_dir;if(d&&cur!==d)openRun(d);else setView('run');
+ $('#askNote').hidden=true;setTimeout(()=>{const b=$('#askBox');if(b)b.scrollIntoView({block:'nearest'});const a=$('#ans')||$('#askBox button.pri');if(a)a.focus({preventScroll:true})},350)}
 async function pollJob(){try{
  // Pick up a run started or resumed elsewhere (another tab, Resume) so its questions always show here.
  if(!job||!job.running){const js=await api('/api/jobs');const r=js.find(x=>x.running);if(r&&(!job||r.id!==job.id)){job=r;outLen=0;jobOut='';jobBase=''}}
  if(!job)return;const j=await api(`/api/jobs/${job.id}/out?since=${outLen}`);outLen=j.len;job=j;jobOut+=j.out;
  // Never pull the user off the run they are looking at. Show the job's run only when nothing is open yet
  // (just started), or when the run is waiting for the user's answer or approval.
- if(j.run_dir&&cur!==j.run_dir&&(cur===null||(j.waiting&&followed!==j.prompt))){if(j.waiting){followed=j.prompt;if(document.body.dataset.view==='home')setView('run')}cur=j.run_dir;traceNext=0;blocks=[];openBlock=null;$('#events').innerHTML='';loadRuns()}
+ const fresh=j.waiting&&followed!==j.prompt;if(fresh){followed=j.prompt;if(document.body.dataset.view==='home'){setView('run');if(j.run_dir&&cur===j.run_dir)loadRuns()}}
+ if(j.run_dir&&cur!==j.run_dir&&(cur===null||(fresh&&document.body.dataset.view==='run'))){cur=j.run_dir;traceNext=0;blocks=[];openBlock=null;$('#events').innerHTML='';loadRuns()}
  if(j.waiting){if(!$('#ans')||$('#askBox').dataset.p!==j.prompt)$('#askBox').dataset.p=j.prompt,$('#askBox').innerHTML=approvalCard(j.prompt)||`<div class="ask"><b class="askh">${ic('alert')}Waiting for your answer</b><span class="askq">${esc(j.prompt)}</span><input id="ans" type="${j.secret?'password':'text'}" autocomplete="off" placeholder="Type an answer, or leave empty for the default" onkeydown="if(event.key=='Enter')answer()"><button class="pri" onclick="answer()">Send</button></div>`,(document.activeElement===document.body)&&$('#ans').focus({preventScroll:true})}else $('#askBox').innerHTML='';
- $('#stopBtn').style.display=j.running?'':'none';document.title=j.waiting?'Waiting for you · QA Agent':'QA Agent';guideShow();if(!j.running&&$('#askBox').innerHTML){$('#askBox').innerHTML='';$('#askBox').dataset.p='';loadRuns()}showConsole()}catch(e){
+ askNoteShow(j);startGate();$('#stopBtn').style.display=j.running?'':'none';document.title=j.waiting?'Waiting for you · QA Agent':'QA Agent';guideShow();if(!j.running&&$('#askBox').innerHTML){$('#askBox').innerHTML='';$('#askBox').dataset.p='';loadRuns()}showConsole()}catch(e){
  // The web server was restarted: its old job is gone. Drop it so the run going now (and its Stop button) is picked up.
  if(job&&/no job/.test(e.message||'')){job=null;outLen=0;jobOut='';jobBase='';$('#askBox').innerHTML='';$('#askBox').dataset.p=''}}}
 const clean=t=>String(t??'').replace(/<\|[^|]*\|>/g,' ').replace(/^\s*(thought|analysis|final)\b\s*/i,'').replace(/\s+\n/g,'\n').trim();

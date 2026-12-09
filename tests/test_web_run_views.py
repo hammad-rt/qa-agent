@@ -44,3 +44,46 @@ class RunViews(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class QaPassOn71(unittest.TestCase):
+    """Fixes from the UI QA pass on #71 (report-pr71.md)."""
+
+    def test_new_question_reaches_the_user_whatever_run_is_current(self):     # UI-28
+        self.assertIn("const fresh=j.waiting&&followed!==j.prompt;if(fresh){followed=j.prompt;if(document.body.dataset.view==='home')", SCRIPTS)
+        self.assertIn('id="askNote"', INDEX)
+        self.assertIn("function goToAsk()", SCRIPTS)
+
+    def test_dialog_focus_returns_to_the_run_menu_button(self):               # UI-26
+        self.assertIn("focusBack(prev,o.returnTo)", SCRIPTS)
+        self.assertIn('.rmore`);if(focusable(b))', SCRIPTS)
+        self.assertIn("runFocusRestore(fk)", SCRIPTS)
+
+    def test_run_card_has_no_role_and_menu_keys(self):                        # UI-05 / UI-06
+        card = SCRIPTS[SCRIPTS.index("function runCardHtml"):SCRIPTS.index("async function loadRuns")]
+        self.assertNotIn('role="button"', card)
+        self.assertIn("e.key==='ArrowDown'||e.key==='ArrowUp'", SCRIPTS)
+
+    def test_phone_home_has_a_main_landmark(self):                            # UI-30
+        self.assertIn("a.setAttribute('role','main')", SCRIPTS)
+
+    def test_start_busy_keeps_focus(self):                                    # UI-11
+        start = SCRIPTS[SCRIPTS.index("async function start(dry)"):SCRIPTS.index("async function rerun(")]
+        self.assertNotIn(".disabled=true", start)
+        self.assertIn("b.setAttribute('aria-busy','true')", SCRIPTS)
+
+
+class PhaseBadge(unittest.TestCase):
+    def test_badge_leaves_the_plan_gate_once_testing(self):
+        from agent_tester.web import server as W
+        gate = {"status": "running", "plan": {"cases": [{"id": "TC1"}]},
+                "checkpoints": [{"label": "plan drafted: waiting at the plan gate"}]}
+        self.assertEqual(W.run_phase(gate, True), "plan_gate")
+        self.assertEqual(W.run_phase({**gate, "approved": True}, True), "testing")
+        self.assertEqual(W.run_phase({**gate, "results": {"TC1": {"verdict": "PASS"}}}, True), "testing")
+        self.assertEqual(W.run_phase({**gate, "queue": [{"case_id": "TC1", "status": "running"}]}, True), "testing")
+
+    def test_approval_is_saved_before_the_health_checks(self):
+        src = (Path(__file__).resolve().parents[1] / "agent_tester" / "main.py").read_text()
+        i = src.index('state.data["approved"], state.data["preapproved"] = True, pre')
+        self.assertLess(src.index("state.save()", i), src.index("return _execute(", i))

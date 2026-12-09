@@ -432,7 +432,10 @@ def run_phase(st: dict, live: bool) -> str | None:
     if live:
         if not st:
             return "fetching"
-        if st.get("approved"):
+        # Approved, or already producing results / running a case (older state files, or a save that came
+        # before the approval was written): the plan gate is behind it.
+        if st.get("approved") or st.get("results") \
+                or any((e or {}).get("status") == "running" for e in st.get("queue") or []):
             return "testing"
         return "plan_gate" if at_gate else "planning"
     if at_gate and not st.get("approved") and st.get("status") in ("new", "stopped", "blocked"):

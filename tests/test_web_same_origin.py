@@ -158,8 +158,10 @@ class PageRequestsStillWork(Endpoint):
     def test_every_route_passes_the_guard_for_page_json(self):
         for origin in (None, f"http://127.0.0.1:{self.port}"):
             for path, body in ROUTES:
+                (self.runs / "r1").mkdir(exist_ok=True)          # an earlier delete route removed it; keep every route's own checks reachable
                 with self.subTest(path=path, origin=origin):
-                    self.assertNotEqual(self.call("POST", path, body, origin=origin, ctype="application/json; charset=utf-8")[0], 403)
+                    code, out = self.call("POST", path, body, origin=origin, ctype="application/json; charset=utf-8")
+                    self.assertNotEqual(code, 403, out)
         self.assertNotEqual(self.call("PUT", "/api/settings", {"values": {}}, origin=f"http://127.0.0.1:{self.port}")[0], 403)
 
     def test_effects_happen_for_page_json(self):

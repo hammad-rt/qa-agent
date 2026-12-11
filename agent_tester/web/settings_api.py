@@ -88,36 +88,154 @@ def save_settings(body: dict) -> dict:
     return {"ok": True, **get_settings()}
 
 
-def test_connection(section: str, auth: str | None = None) -> dict:
-    """One read-only request against the saved settings. Replies never contain a secret.
+TEST_TIMEOUT_S = 10.0          # hard limit on one connection test, so a dead server cannot hang the button
+MAX_MESSAGE = 240               # replies are a short plain reason, never a server's body
+# Form fields a section's test may take from the page (unsaved), and the Settings attribute each one sets.
+TEST_FIELDS = {
+    "model": {"llm.base_url": "llm_base_url", "llm.model": "llm_model", "llm.api_key": "llm_api_key"},
+    "redmine": {"redmine.url": "redmine_url", "redmine.api_key": "redmine_api_key"},
+    "jira": {"jira.url": "jira_url", "jira.mode": "jira_mode", "jira.auth": "jira_auth", "jira.email": "jira_email",
+             "jira.api_token": "jira_api_token", "jira.pat_token": "jira_pat_token", "jira.mcp_url": "jira_mcp_url",
+             "jira.cloud_id": "jira_cloud_id"},
+}
+
+
+# A saved key is only sent to the server it was saved for: when the form points a section at another server (scheme, host
+# or port), the saved keys of that section are left out unless typed again (as browsers drop credentials on a cross-host
+# redirect).
+TEST_URLS = {"model": ("llm_base_url",), "redmine": ("redmine_url",), "jira": ("jira_url", "jira_mcp_url")}
+TEST_SECRETS = {"model": ("llm_api_key",), "redmine": ("redmine_api_key",), "jira": ("jira_api_token", "jira_pat_token")}
+KEY_NOT_SENT = "The saved key was not sent to a server other than the saved one: type the key to test with it."
+
+
+def _origin(url: str) -> tuple:
+    from urllib.parse import urlparse
+    u = urlparse(url or "")
+    try:
+        port = u.port or {"http": 80, "https": 443}.get(u.scheme)
+    except ValueError:
+        port = None
+    return (u.scheme.lower(), (u.hostname or "").lower(), port)
+
+
+def _guard_saved_keys(section: str, st, overrides: dict) -> bool:
+    """Blank the saved keys the form did not retype when it moves the section to another server. True if any was held back."""
+    moved = any(a in overrides and _origin(overrides[a]) != _origin(getattr(st, a, "")) for a in TEST_URLS[section])
+    held = False
+    if moved:
+        for a in TEST_SECRETS[section]:
+            saved = str(getattr(st, a, "") or "")
+            if a not in overrides and saved.strip().lower() not in ("", "none", "null"):
+                overrides[a] = ""
+                held = True
+    return held
+
+
+def _is_mask(v) -> bool:
+    """Blank or a mask (the page's dots, or asterisks): means "use the saved value"."""
+    s = "" if v is None else str(v).strip()
+    return s == "" or set(s) <= {"\u2022", "*"}
+
+
+def unsaved_overrides(section: str, values) -> tuple[dict, list[str]]:
+    """Form values for one section's test -> ({Settings attribute: value}, [typed secret values]). Nothing is saved.
+    A blank field or a masked secret keeps the saved value; keys of other sections are ignored. Raises
+    U.SettingsError (with the field key) for a value Save would refuse too."""
+    allowed = TEST_FIELDS.get(section, {})
+    out, typed_secrets = {}, []
+    for k, v in (values.items() if isinstance(values, dict) else ()):
+        attr = allowed.get(k)
+        if attr is None or _is_mask(v):
+            continue
+        f = U.BY_KEY[k]
+        clean = U._coerce(f, v)                     # same checks as Save (URLs come back without a trailing /)
+        out[attr] = clean
+        if f.secret:
+            typed_secrets.append(str(clean))
+    return out, typed_secrets
+
+
+def _short(text: str, typed_secrets=()) -> str:
+    """One short plain line, with every known secret (saved, .env, and the ones typed in the form) replaced."""
+    text = redact.scrub_secrets(str(text or ""))
+    for sec in sorted((x for x in typed_secrets if x and len(x) >= 4), key=len, reverse=True):
+        text = text.replace(sec, "[secret]")
+    text = " ".join(text.split())
+    return text if len(text) <= MAX_MESSAGE else text[:MAX_MESSAGE - 1].rstrip() + "\u2026"
+
+
+def test_connection(section: str, auth: str | None = None, values: dict | None = None) -> dict:
+    """One read-only request, with a hard TEST_TIMEOUT_S limit. Reply: {"ok", "message", "unsaved"} only: never a
+    secret, a server's reply body or its headers.
+    values: unsaved form values for this section ({key: value}); used for this test only and never saved. A blank
+    field or a masked secret uses the saved value.
     auth (Jira only): token | pat | oauth tests that one sign-in method alone, whatever the saved choice."""
+    if section not in SECTIONS:
+        return {"ok": False, "message": "unknown section", "unsaved": False}
+    try:
+        overrides, typed = unsaved_overrides(section, values)
+    except U.SettingsError as e:
+        return {"ok": False, "message": _short(f"Not tested: {e}"), "field": e.key, "unsaved": True}
+    import threading
+    box: dict = {}
+
+    def work():
+        try:
+            box["r"] = _run_test(section, auth, overrides)
+        except BaseException as e:  # noqa: BLE001 - shaped below, never shown raw
+            box["e"] = e
+    t = threading.Thread(target=work, name=f"settings-test-{section}", daemon=True)
+    t.start()
+    t.join(TEST_TIMEOUT_S)
+    if t.is_alive():                       # the check keeps running in the background; its result is dropped
+        r = {"ok": False, "message": f"no answer within {TEST_TIMEOUT_S:g} seconds. Check the URL and your network or VPN."}
+    elif "e" in box:
+        r = {"ok": False, "message": _failure_text(box["e"])}
+    else:
+        r = box.get("r") or {"ok": False, "message": "connection test failed"}
+    return {"ok": bool(r.get("ok")), "message": _short(r.get("message"), typed), "unsaved": bool(overrides)}
+
+
+def _run_test(section: str, auth: str | None, overrides: dict) -> dict:
+    import dataclasses
     from ..config import Settings
     st = Settings.load()
+    overrides = dict(overrides)
+    held = _guard_saved_keys(section, st, overrides) if overrides else False
+    if overrides:
+        st = dataclasses.replace(st, **overrides)
     if section == "jira" and auth in ("oauth", "token", "pat"):
-        import dataclasses
         st = dataclasses.replace(st, jira_auth=auth)
     try:
         if section == "model":
             msg = _test_model(st)
         elif section == "redmine":
             msg = _test_redmine(st)
-        elif section == "jira":
+        else:
             from ..preflight.jira import make_jira
             msg = make_jira(st).test_connection()
-        else:
-            return {"ok": False, "message": "unknown section"}
-        return {"ok": True, "message": redact.scrub_secrets(msg)}
-    except Exception as e:  # noqa: BLE001 - JiraError/RedmineError text is ours; others give only the type
-        import requests
-        from ..preflight.jira import JiraError
-        from ..preflight.redmine import RedmineError
-        if isinstance(e, (JiraError, RedmineError, ConnectionTestError)):
-            text = str(e)
-        elif isinstance(e, requests.RequestException):
-            text = f"couldn't reach the server ({type(e).__name__}). Check the URL and your network or VPN."
-        else:
-            text = f"connection test failed ({type(e).__name__})"
-        return {"ok": False, "message": redact.scrub_secrets(text)}
+        return {"ok": True, "message": msg}
+    except Exception as e:  # noqa: BLE001
+        text = _failure_text(e)
+        return {"ok": False, "message": f"{text.rstrip('.')}. {KEY_NOT_SENT}" if held else text}
+
+
+def _failure_text(e: BaseException) -> str:
+    """JiraError/RedmineError/ConnectionTestError text is ours (minus any server text after "tool error:");
+    anything else gives only its type."""
+    import requests
+    from ..preflight.jira import JiraError
+    from ..preflight.redmine import RedmineError
+    if isinstance(e, (JiraError, RedmineError, ConnectionTestError)):
+        text = str(e)
+        if text.startswith("Jira MCP tool error"):           # carries the MCP server's own words: drop them
+            text = "the Jira MCP server reported an error"
+        elif text.startswith("Redmine rejected the data"):
+            text = "Redmine rejected the request"
+        return text
+    if isinstance(e, requests.RequestException):
+        return f"couldn't reach the server ({type(e).__name__}). Check the URL and your network or VPN."
+    return f"connection test failed ({type(e).__name__})"
 
 
 def _test_model(st) -> str:

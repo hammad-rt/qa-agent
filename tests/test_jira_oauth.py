@@ -68,7 +68,7 @@ class Base(unittest.TestCase):
 
     def call(self, method, path, body=None, ctype="application/json", headers=None):
         data = json.dumps(body).encode() if body is not None else None
-        h = {"Content-Type": ctype, **(headers or {})} if data is not None else (headers or {})
+        h = {"Content-Type": ctype, "Origin": self.base, **(headers or {})} if data is not None else (headers or {})
         req = urllib.request.Request(self.base + path, data=data, method=method, headers=h)
         try:
             with urllib.request.urlopen(req, timeout=60) as r:

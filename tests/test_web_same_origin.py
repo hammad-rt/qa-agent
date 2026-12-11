@@ -37,7 +37,9 @@ ROUTES = [
     ("/api/jira/oauth/start", {}),
     ("/api/jira/oauth/disconnect", {}),
 ]
-LOOPBACK_ONLY = {"/api/start", "/api/jobs/j1/input", "/api/jobs/j1/stop", "/api/runs/r1/delete", "/api/runs/delete_many"}
+LOOPBACK_ONLY = {"/api/start", "/api/jobs/j1/input", "/api/jobs/j1/stop", "/api/runs/r1/delete", "/api/runs/delete_many",
+                 "/api/settings/test/jira"}
+ORIGIN_REQUIRED = {"/api/settings/test/jira"}      # sends credentials out: the page's own Origin must be there
 
 
 class Endpoint(unittest.TestCase):
@@ -152,6 +154,38 @@ class DnsRebinding(Endpoint):
                 self.assertEqual(code, 404)          # past the guard: "no job"
 
 
+class SettingsTestLoopbackOnly(Endpoint):
+    """Test connection reaches out with credentials: loopback client, loopback Host, JSON and the page's Origin."""
+
+    def test_non_loopback_client_is_refused_even_with_an_open_host(self):
+        self.srv.any_host = True                         # as with an explicit non-loopback --host
+        own = f"http://127.0.0.1:{self.port}"
+        with mock.patch.object(S, "_loopback_peer", return_value=False):
+            code, out = self.call("POST", "/api/settings/test/jira", {}, origin=own)
+        self.assertEqual(code, 403, out)
+        self.assertIn("this computer", out["error"])
+        host = f"192.0.2.10:{self.port}"
+        code, out = self.call("POST", "/api/settings/test/jira", {}, origin=f"http://{host}", host=host)
+        self.assertEqual(code, 403, out)
+        self.untouched()
+
+    def test_missing_origin_and_form_types_are_refused(self):
+        self.assertEqual(self.call("POST", "/api/settings/test/model", {})[0], 403)
+        self.assertEqual(self.call("POST", "/api/settings/test/model", {}, ctype="text/plain",
+                                   origin=f"http://127.0.0.1:{self.port}")[0], 403)
+        self.untouched()
+
+    def test_page_request_reaches_the_test_with_its_values(self):
+        seen = []
+        with mock.patch.object(S.settings_api, "test_connection", side_effect=lambda *a: seen.append(a) or {"ok": True}):
+            code, _ = self.call("POST", "/api/settings/test/redmine", {"values": {"redmine.url": "https://r.example.test"}},
+                                origin=f"http://127.0.0.1:{self.port}")
+        self.assertEqual(code, 200)
+        self.assertEqual(seen, [("redmine", None, {"redmine.url": "https://r.example.test"})])
+        code, _ = self.call("POST", "/api/settings/test/redmine", {"values": ["x"]}, origin=f"http://127.0.0.1:{self.port}")
+        self.assertEqual(code, 400)
+
+
 class PageRequestsStillWork(Endpoint):
     """What index.html sends: JSON, same-origin (or no Origin), from this computer."""
 
@@ -161,7 +195,10 @@ class PageRequestsStillWork(Endpoint):
                 (self.runs / "r1").mkdir(exist_ok=True)          # an earlier delete route removed it; keep every route's own checks reachable
                 with self.subTest(path=path, origin=origin):
                     code, out = self.call("POST", path, body, origin=origin, ctype="application/json; charset=utf-8")
-                    self.assertNotEqual(code, 403, out)
+                    if origin is None and path in ORIGIN_REQUIRED:
+                        self.assertEqual(code, 403, out)
+                    else:
+                        self.assertNotEqual(code, 403, out)
         self.assertNotEqual(self.call("PUT", "/api/settings", {"values": {}}, origin=f"http://127.0.0.1:{self.port}")[0], 403)
 
     def test_effects_happen_for_page_json(self):

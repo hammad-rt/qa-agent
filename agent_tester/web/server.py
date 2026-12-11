@@ -22,6 +22,7 @@ from urllib.parse import parse_qs, unquote, urlparse
 from ..preflight.tracker import task_of_run, tracker_of
 from ..preflight import jira_oauth
 from . import settings_api
+from .plan_gate_view import plan_gate_view
 
 ROOT = Path(__file__).resolve().parents[2]
 RUNS = ROOT / "runs"
@@ -504,7 +505,10 @@ def run_detail(d: Path) -> dict:
         if (d / "shots").exists() else []
     progress = (d / "progress.log").read_text() if (d / "progress.log").exists() else ""
     reports = [f.name for f in d.iterdir() if f.name.startswith(("report", "bug")) or f.suffix == ".md"]
-    return {"summary": run_summary(d), "plan": st.get("plan"), "results": st.get("results"),
+    summary = run_summary(d)
+    return {"summary": summary, "plan": st.get("plan"), "results": st.get("results"),
+            # the plan as cards, only while the run waits at the plan gate (None otherwise: the page shows the console text)
+            "gate": plan_gate_view(st.get("plan")) if summary.get("phase") == "plan_gate" else None,
             "preflight": st.get("preflight"),
             "values": st.get("values"), "checkpoints": st.get("checkpoints"), "ledger": st.get("ledger"),
             "compactions": st.get("compactions") or [], "case_ledgers": st.get("case_ledgers") or {},

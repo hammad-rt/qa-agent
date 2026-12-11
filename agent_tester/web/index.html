@@ -882,7 +882,8 @@ function setFocusErr(){const i=document.querySelector('#setBody [aria-invalid=tr
 function setEdit(k,v){SET.edits[k]=v;SET.reset.delete(k);if(SET.errs[k])setErr(k,setCheck(setFields()[k],v));setCountUpdate()}
 function setReset(k){SET.reset.add(k);delete SET.edits[k];delete SET.errs[k];setRender()}
 function setPill(sec){if(!sec.test){const fs=SET.data.groups.flatMap(g=>g.fields).filter(sec.pick);return fs.some(f=>f.source==='env')?'<span class="pill paused">Using .env fallback</span>':''}
- const t=SET.tests[sec.test];if(t)return t.ok?'<span class="pill done">Connected</span>':'<span class="pill failed">Test failed</span>';
+ const t=SET.tests[sec.test];if(t&&t.busy)return '<span class="pill cfg">Testing\u2026</span>';
+ if(t)return t.ok?`<span class="pill done">${t.unsaved?'Unsaved values work':'Connected'}</span>`:`<span class="pill failed">${t.unsaved?'Unsaved values failed':'Test failed'}</span>`;
  const st=(SET.data.status||{})[sec.test];return st==='configured'?'<span class="pill dry_run">Configured</span>':st==='env'?'<span class="pill paused">Using .env fallback</span>':'<span class="pill cfg">Not configured</span>'}
 function setField(f){const id=sfid(f.key),cur=f.key in SET.edits?SET.edits[f.key]:f.value;
  const src=`<span class="src ${f.source==='saved'?'saved':f.source==='env'?'env':''}">${f.source==='env'?'from .env':esc(f.source)}</span>`;
@@ -902,7 +903,7 @@ function setToggle(k){const f=setFields()[k];const on=k in SET.edits?SET.edits[k
 
 const JIRA_AUTH_LABEL={oauth:'Connect Jira sign-in (OAuth)',token:'Cloud API token',pat:'Personal access token (Server/DC)',none:'nothing set yet'};
 const JIRA_LINKS={tokens:'https://id.atlassian.com/manage-profile/security/api-tokens',rovoTok:'https://support.atlassian.com/atlassian-rovo-mcp-server/docs/configuring-authentication-via-api-token/',dcPat:'https://confluence.atlassian.com/enterprise/using-personal-access-tokens-1026032365.html'};
-function jiraTestBtn(auth){const k='jira:'+auth,t=SET.tests[k];return `<div class="jt"><button type="button" onclick="setTest('jira','${auth}')"><svg class="i" viewBox="0 0 24 24"><path d="M22 12h-4l-3 9L9 3l-3 9H2"/></svg>Test connection</button><span class="res ${t?(t.ok?'ok':'bad'):'mute'}" role="status">${t?esc(t.message):'Tests this sign-in method alone, with the saved settings.'}</span></div>`}
+function jiraTestBtn(auth){const k='jira:'+auth,t=SET.tests[k];return `<div class="jt"><button type="button" data-test="${k}" ${t&&t.busy?'aria-busy="true"':''} onmousedown="event.preventDefault()" onclick="setTest('jira','${auth}')"><svg class="i" viewBox="0 0 24 24"><path d="M22 12h-4l-3 9L9 3l-3 9H2"/></svg>Test connection</button><span class="res ${t?(t.ok?'ok':'bad'):'mute'}" role="status">${t?esc(t.message):'Tests this sign-in method alone, with what is in the form now (not saved).'}</span></div>`}
 function jiraConnectCard(){const o=SET.data.jira_oauth||{},m=SET.jiraMsg;
  const who=o.connected?`<b>Connected</b> as ${esc(o.account||'your Atlassian account')}${o.site?' · '+esc(o.site):''}${o.site_url?` <span class="mute">(${esc(o.site_url)})</span>`:''}`:'<b>Not connected</b>';
  const src=`<span class="mute">Runs use: ${esc(JIRA_AUTH_LABEL[o.auth_method]||o.auth_method||'nothing set yet')}</span>`;
@@ -949,7 +950,7 @@ function setSection(sec){if(sec.custom)return `<section class="sec" id="sec_${se
   if(['redmine.url','redmine.api_key','llm.base_url','jira.url'].includes(f.key)){flush();rows.push(setField(f));return}
   pend.push(setField(f));if(pend.length==per)flush()});flush();
  const t=sec.test?SET.tests[sec.test]:null;
- const foot=sec.test?`<footer><button type="button" onclick="setTest('${sec.test}')"><svg class="i" viewBox="0 0 24 24"><path d="M22 12h-4l-3 9L9 3l-3 9H2"/></svg>Test connection</button><span class="res ${t?(t.ok?'ok':'bad'):'mute'}" role="status">${t?esc(t.message):'Tests the saved settings.'}</span></footer>`:'';
+ const foot=sec.test?`<footer><button type="button" data-test="${sec.test}" ${t&&t.busy?'aria-busy="true"':''} onmousedown="event.preventDefault()" onclick="setTest('${sec.test}')"><svg class="i" viewBox="0 0 24 24"><path d="M22 12h-4l-3 9L9 3l-3 9H2"/></svg>Test connection</button><span class="res ${t?(t.ok?'ok':'bad'):'mute'}" role="status">${t?esc(t.message):'Tests what is in the form now, without saving it. A blank or masked key uses the saved one, for the saved server only.'}</span></footer>`:'';
  return `<section class="sec" id="sec_${sec.id}"><header><h3>${esc(sec.title)}</h3><span class="sp"></span>${setPill(sec)}</header><div class="bd">${sec.note?`<p class="mute" style="margin:0">${esc(sec.note)}</p>`:''}${rows.join('')}</div>${foot}</section>`}
 function setRender(){if(!SET.data)return;const keep=$('#setBody').scrollTop;
  $('#snav').innerHTML=SET_SECTIONS.map(s=>`<a href="#sec_${s.id}" data-s="${s.id}" onclick="event.preventDefault();setGo('${s.id}')" onkeydown="if(event.key===' '||event.key==='Spacebar'){event.preventDefault();setGo('${s.id}')}">${esc(s.title)}</a>`).join('');
@@ -971,10 +972,25 @@ async function setSave(){const sb=$('#setSave');if(SET.saving)return;if(!setDirt
  catch(e){const msg=String(e.message||e).replace(/\.?$/,'.');if(e.field&&m[e.field]){SET.errs={[e.field]:e.message};setRender();setFocusErr();moved=true}$('#setMsg').textContent='Not saved: '+msg+' Your changes are kept.'}
  finally{SET.saving=false;sb.removeAttribute('aria-disabled');sb.removeAttribute('aria-busy');if(!moved&&(document.activeElement===document.body||!document.activeElement))sb.focus({preventScroll:true})}}
 function setDiscard(){SET.edits={};SET.reset=new Set();SET.errs={};$('#setMsg').textContent='';setRender()}
-async function setTest(section,auth){const k=auth?section+':'+auth:section;
- if(setDirty()){SET.tests[k]={ok:false,message:'Save first: Test connection uses the saved settings.'};setRender();return}
- SET.tests[k]={ok:true,message:'Testing\u2026'};setRender();
- try{SET.tests[k]=await setApi('POST','/api/settings/test/'+section,auth?{auth}:{})}catch(e){SET.tests[k]={ok:false,message:'Test failed: '+(e.message||e)}}setRender()}
+// Test connection uses what is in the form now (UI-PR7): changed fields of that section go in the request and are used for
+// this one test only; the server never saves them. A blank or masked secret means "use the saved one" (never sent as a key).
+const SET_TEST_KEYS={model:['llm.base_url','llm.model','llm.api_key'],redmine:['redmine.url','redmine.api_key'],
+ jira:['jira.url','jira.mode','jira.auth','jira.email','jira.api_token','jira.pat_token','jira.mcp_url','jira.cloud_id']};
+function setTestValues(section){const m=setFields(),v={};(SET_TEST_KEYS[section]||[]).forEach(k=>{const f=m[k];if(!f||!(k in SET.edits)||SET.reset.has(k))return;
+ const x=SET.edits[k];if(f.kind==='secret'?(String(x).trim()!==''&&!/^[\u2022*]+$/.test(String(x).trim())):String(x)!==String(f.value))v[k]=x});return v}
+// The Test buttons keep the field's focus on mousedown: a blur check that shows a field error above would move the
+// button before mouseup and swallow the click. setTest runs the same checks itself.
+function setTestFocus(k){const b=document.querySelector(`#setBody button[data-test="${k}"]`);if(b)b.focus({preventScroll:true})}
+async function setTest(section,auth){const k=auth?section+':'+auth:section;if(SET.tests[k]&&SET.tests[k].busy)return;
+ const m=setFields(),values=setTestValues(section),errs={};Object.keys(values).forEach(f=>{const e=setCheck(m[f],values[f]);if(e)errs[f]=e});
+ if(Object.keys(errs).length){Object.assign(SET.errs,errs);SET.tests[k]={ok:false,message:'Not tested: fix the marked field first.'};setRender();setFocusErr();return}
+ const unsaved=Object.keys(values).length>0,what=unsaved?'what is in the form (not saved)':'the saved settings';
+ SET.tests[k]={ok:true,busy:true,message:`Testing ${what}\u2026`};setRender();setTestFocus(k);
+ let r;try{r=await setApi('POST','/api/settings/test/'+section,{...(auth?{auth}:{}),values})}catch(e){r={ok:false,message:String(e.message||e)}}
+ const tag=r.unsaved?' (unsaved values)':(unsaved?'':' (saved settings)');
+ SET.tests[k]={ok:!!r.ok,unsaved:!!r.unsaved,message:(r.ok?'Connected'+tag+': ':'Failed'+tag+': ')+String(r.message||'no details')};
+ if(r.field&&m[r.field])SET.errs[r.field]=String(r.message||'').replace(/^Not tested: /,'');
+ if(SET.open){setRender();setTestFocus(k)}}
 function showSettings(on){const run=$('#mainContent');SET.open=on;setView(on?'settings':(cur?'run':'home'));
  run.style.display=on?'none':'';$('#setMain').style.display=on?'':'none';$('#setBtn').classList.toggle('on',on);$('#setBtn').setAttribute('aria-pressed',on?'true':'false');
  if(on){cur=null;loadRuns();setLoad()}}

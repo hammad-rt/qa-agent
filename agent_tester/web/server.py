@@ -783,10 +783,15 @@ class Handler(BaseHTTPRequestHandler):
         return None
 
     @staticmethod
+    def _is_settings_test(parts: list[str]) -> bool:
+        return len(parts) == 4 and parts[:3] == ["api", "settings", "test"]
+
+    @staticmethod
     def _needs_loopback(parts: list[str]) -> bool:
-        """Routes that start, answer, stop or delete work: only a page opened on this computer (Host is loopback) may call
-        them, so a DNS-rebinding page (Origin and Host both the attacker's name) is refused even though they match."""
-        if parts in (["api", "start"], ["api", "runs", "delete_many"]):
+        """Routes that start, answer, stop or delete work, or reach out with credentials (Test connection): only a page
+        opened on this computer (Host is loopback) may call them, so a DNS-rebinding page (Origin and Host both the
+        attacker's name) is refused even though they match."""
+        if parts in (["api", "start"], ["api", "runs", "delete_many"]) or Handler._is_settings_test(parts):
             return True
         return len(parts) == 4 and ((parts[:2] == ["api", "jobs"] and parts[3] in ("input", "stop"))
                                     or (parts[:2] == ["api", "runs"] and parts[3] == "delete"))
@@ -800,6 +805,13 @@ class Handler(BaseHTTPRequestHandler):
             return why
         if self._needs_loopback(parts) and not _loopback_host(self.headers.get("Host", "")):
             return "this action is accepted from this computer only"
+        if self._is_settings_test(parts):
+            # Test connection sends saved (or typed) credentials to a server named in the request: a client on this
+            # computer only, even when --host opened the server to the network, and the page's own Origin is required.
+            if not _loopback_peer(self.client_address[0]):
+                return "this action is accepted from this computer only"
+            if not self.headers.get("Origin"):
+                return "cross-site request refused"
         return None
 
     def do_PUT(self):
@@ -972,7 +984,10 @@ class Handler(BaseHTTPRequestHandler):
                 (d / "learned.md").write_text(text if text.endswith("\n") else text + "\n")
                 return self._send(200, {"ok": True})
             if len(parts) == 4 and parts[:3] == ["api", "settings", "test"]:
-                return self._send(200, settings_api.test_connection(parts[3], str(b.get("auth") or "") or None))
+                vals = b.get("values")
+                if vals is not None and not isinstance(vals, dict):
+                    return self._send(400, {"error": "send {\"values\": {...}}"})
+                return self._send(200, settings_api.test_connection(parts[3], str(b.get("auth") or "") or None, vals))
             if parts == ["api", "jira", "oauth", "start"]:
                 why = (None if _loopback_host(self.headers.get("Host", ""))
                                              else "open the web UI at http://127.0.0.1:<port> to connect Jira")

@@ -44,7 +44,7 @@ class Base(unittest.TestCase):
 
     def call(self, method, path, body=None, ctype="application/json", headers=None):
         data = json.dumps(body).encode() if body is not None else None
-        h = {"Content-Type": ctype, **(headers or {})} if data is not None else (headers or {})
+        h = {"Content-Type": ctype, "Origin": self.base, **(headers or {})} if data is not None else (headers or {})
         req = urllib.request.Request(self.base + path, data=data, method=method, headers=h)
         try:
             with urllib.request.urlopen(req, timeout=10) as r:
@@ -214,6 +214,176 @@ class TestConnection(Base):
         self.assertEqual(json.loads(self.call("POST", "/api/settings/test/nope", {})[1])["ok"], False)
 
 
+class TestUnsavedValues(Base):
+    """Test connection with what is in the form: used for that one test, never saved, never echoed."""
+    TYPED = "rk-typed-unsaved-0123456789"
+
+    def setUp(self):
+        super().setUp()
+        self.put({"redmine.url": "https://saved.example.test", "redmine.api_key": SECRETS["redmine.api_key"],
+                  "llm.base_url": "http://llm-saved.example.test/v1", "llm.model": "m1"})
+        self.before = self.path.read_bytes()
+        self.env_before = {k: os.environ.get(k) for k in U.BY_ENV}
+        self.seen = {}
+
+    def fake_get(self, login="example.poster"):
+        seen = self.seen
+
+        def get(rm, path, **p):
+            seen["redmine"] = (rm.base, rm.key)
+            return {"user": {"login": login}}
+        return mock.patch("agent_tester.preflight.redmine.Redmine._get", get)
+
+    def ask(self, section, values, **extra):
+        return json.loads(self.call("POST", f"/api/settings/test/{section}", {"values": values, **extra})[1])
+
+    def assert_nothing_saved(self):
+        self.assertEqual(self.path.read_bytes(), self.before)
+        self.assertEqual({k: os.environ.get(k) for k in U.BY_ENV}, self.env_before)
+        from agent_tester.config import Settings
+        st = Settings.load()
+        self.assertEqual((st.redmine_url, st.redmine_api_key), ("https://saved.example.test", SECRETS["redmine.api_key"]))
+
+    def test_unsaved_values_are_used_and_nothing_is_persisted(self):
+        with self.fake_get():
+            r = self.ask("redmine", {"redmine.url": "https://unsaved.example.test/", "redmine.api_key": self.TYPED})
+        self.assertTrue(r["ok"], r)
+        self.assertTrue(r["unsaved"])
+        self.assertEqual(self.seen["redmine"], ("https://unsaved.example.test", self.TYPED))
+        self.assert_nothing_saved()
+
+    def test_blank_or_masked_secret_uses_the_saved_secret_never_the_mask(self):
+        for masked in (A.MASK, "", "   ", "****", None):
+            with self.subTest(masked=masked), self.fake_get():
+                r = self.ask("redmine", {"redmine.url": "https://SAVED.example.test:443/redmine/", "redmine.api_key": masked})
+                self.assertTrue(r["ok"], r)
+                self.assertEqual(self.seen["redmine"], ("https://SAVED.example.test:443/redmine", SECRETS["redmine.api_key"]))
+        with self.fake_get():                               # blank URL: the saved one
+            self.ask("redmine", {"redmine.url": ""})
+        self.assertEqual(self.seen["redmine"], ("https://saved.example.test", SECRETS["redmine.api_key"]))
+        self.assert_nothing_saved()
+
+    def test_saved_key_is_not_sent_to_another_server_unless_typed(self):
+        from agent_tester.preflight.redmine import RedmineError
+
+        def get(rm, path, **p):
+            self.seen["redmine"] = (rm.base, rm.key)
+            if not rm.key:
+                raise RedmineError("REDMINE_API_KEY is not set")
+            return {"user": {"login": "x"}}
+        for url in ("https://other.example.test", "http://saved.example.test", "https://saved.example.test:8443"):
+            with self.subTest(url=url), mock.patch("agent_tester.preflight.redmine.Redmine._get", get):
+                r = self.ask("redmine", {"redmine.url": url, "redmine.api_key": A.MASK})
+                self.assertFalse(r["ok"], r)
+                self.assertEqual(self.seen["redmine"][1], "")
+                self.assertIn("saved key was not sent", r["message"])
+        with mock.patch("agent_tester.preflight.redmine.Redmine._get", get):     # typed: used, and not echoed
+            r = self.ask("redmine", {"redmine.url": "https://other.example.test", "redmine.api_key": self.TYPED})
+        self.assertTrue(r["ok"], r)
+        self.assertEqual(self.seen["redmine"], ("https://other.example.test", self.TYPED))
+        seen = {}
+        with mock.patch("requests.get", lambda url, **k: seen.update(auth=(k.get("headers") or {}).get("Authorization"))
+                        or mock.Mock(status_code=401)):
+            self.put({"llm.api_key": SECRETS["llm.api_key"]})
+            self.before = self.path.read_bytes()
+            self.env_before = {k: os.environ.get(k) for k in U.BY_ENV}
+            r = self.ask("model", {"llm.base_url": "http://elsewhere.example.test/v1"})
+        self.assertIsNone(seen["auth"])
+        self.assertIn("saved key was not sent", r["message"])
+        self.assert_nothing_saved()
+
+    def test_typed_and_saved_secrets_are_never_echoed(self):
+        from agent_tester.preflight.redmine import RedmineError
+
+        def boom(rm, path, **p):
+            raise RedmineError(f"Redmine refused access (401) for {rm.key} / {SECRETS['redmine.api_key']}")
+        with mock.patch("agent_tester.preflight.redmine.Redmine._get", boom):
+            text = self.call("POST", "/api/settings/test/redmine", {"values": {"redmine.api_key": self.TYPED}})[1]
+        self.assertFalse(json.loads(text)["ok"])
+        self.assertIn("refused access", text)
+        self.assertNotIn(self.TYPED, text)
+        self.assertNotIn(SECRETS["redmine.api_key"], text)
+        with self.fake_get(login=self.TYPED):               # even a server that sends the key back in a field
+            text = self.call("POST", "/api/settings/test/redmine", {"values": {"redmine.api_key": self.TYPED}})[1]
+        self.assertNotIn(self.TYPED, text)
+        self.assertEqual(set(json.loads(text)), {"ok", "message", "unsaved"})
+        self.assert_nothing_saved()
+
+    def test_upstream_body_and_headers_are_never_echoed(self):
+        body = "<html>UPSTREAM-BODY-xyz internal stack</html>"
+        resp = mock.Mock(status_code=500, text=body, headers={"X-Upstream": "HEADER-VALUE-xyz"})
+        with mock.patch("requests.get", return_value=resp):
+            r = self.ask("model", {"llm.base_url": "http://llm-unsaved.example.test/v1"})
+        self.assertEqual((r["ok"], r["message"]), (False, "the model server answered 500"))
+        from agent_tester.preflight.jira import JiraError
+        self.put({"jira.url": "https://example.atlassian.net"})
+
+        def mcp_err(st, **k):
+            raise JiraError("Jira MCP tool error: UPSTREAM-BODY-xyz with details")
+        with mock.patch("agent_tester.preflight.jira.make_jira", mcp_err):
+            r = self.ask("jira", {})
+        self.assertFalse(r["ok"])
+        self.assertNotIn("UPSTREAM", r["message"])
+        self.assertLessEqual(len(r["message"]), A.MAX_MESSAGE)
+
+    def test_a_dead_server_times_out_as_a_failure(self):
+        import time
+        release = threading.Event()
+        self.addCleanup(release.set)
+
+        def hang(rm, path, **p):
+            release.wait(5)
+            return {"user": {}}
+        with mock.patch.object(A, "TEST_TIMEOUT_S", 0.3), \
+             mock.patch("agent_tester.preflight.redmine.Redmine._get", hang):
+            t0 = time.monotonic()
+            r = self.ask("redmine", {"redmine.url": "https://dead.example.test"})
+            took = time.monotonic() - t0
+        self.assertFalse(r["ok"])
+        self.assertIn("no answer within 0.3 seconds", r["message"])
+        self.assertLess(took, 3)
+        self.assertEqual(A.TEST_TIMEOUT_S, 10.0)
+
+    def test_invalid_unsaved_value_is_not_tested_and_names_its_field(self):
+        with self.fake_get():
+            r = self.ask("redmine", {"redmine.url": "ftp://nope"})
+        self.assertEqual((r["ok"], r["field"]), (False, "redmine.url"))
+        self.assertIn("Not tested", r["message"])
+        self.assertNotIn("redmine", self.seen)
+        self.assert_nothing_saved()
+
+    def test_keys_of_other_sections_are_ignored(self):
+        with self.fake_get():
+            r = self.ask("redmine", {"jira.url": "https://other.example.test", "llm.model": "x",
+                                      "report.email_to": "a@b.test"})
+        self.assertTrue(r["ok"], r)
+        self.assertFalse(r["unsaved"])
+        self.assertEqual(self.seen["redmine"], ("https://saved.example.test", SECRETS["redmine.api_key"]))
+        self.assert_nothing_saved()
+
+    def test_model_test_uses_unsaved_url_model_and_key(self):
+        seen = {}
+
+        class Resp:
+            status_code = 200
+
+            def json(self):
+                return {"data": [{"id": "m2"}]}
+
+        def fake_http(url, **k):
+            seen.update(url=url, auth=(k.get("headers") or {}).get("Authorization"), timeout=k.get("timeout"))
+            return Resp()
+        with mock.patch("requests.get", fake_http):
+            r = self.ask("model", {"llm.base_url": "http://llm-unsaved.example.test/v1", "llm.model": "m2",
+                                    "llm.api_key": "llm-typed-0123456789"})
+        self.assertTrue(r["ok"], r)
+        self.assertIn("m2 is served", r["message"])
+        self.assertEqual(seen["url"], "http://llm-unsaved.example.test/v1/models")
+        self.assertEqual(seen["auth"], "Bearer llm-typed-0123456789")
+        self.assertLessEqual(seen["timeout"], A.TEST_TIMEOUT_S)
+        self.assert_nothing_saved()
+
+
 class PageMarkup(unittest.TestCase):
     """The page: a global view (not a run tab), reached from the sidebar, built on the endpoints above."""
 
@@ -231,6 +401,11 @@ class PageMarkup(unittest.TestCase):
             self.assertIn(f"title:'{name}'", self.html)
         for path in ("/api/settings", "/api/settings/test/"):
             self.assertIn(path, self.html)
+
+    def test_test_connection_sends_the_form_values_not_a_save_first_refusal(self):
+        self.assertNotIn("Save first: Test connection uses the saved settings", self.html)
+        self.assertIn("SET_TEST_KEYS", self.html)
+        self.assertIn("'/api/settings/test/'+section,{...(auth?{auth}:{}),values}", self.html)
 
     def test_inline_scripts_parse(self):
         import re

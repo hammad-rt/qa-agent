@@ -386,7 +386,9 @@ def cmd_test(settings: Settings, task_id: int | str, case: str | None, env: str,
     if generate:
         issues += casegen.check_generated(plan, casegen.task_sources(bundle, pack.facts))
     issues += _feature_checks(feature, plan, pack)
-    state.checkpoint("plan drafted: waiting at the plan gate")      # the run page tells this apart from planning
+    # Saved as plan_draft, never as plan: plan is only written once the questions are answered, and a run that stops
+    # here must still ask them (and the gate) again. The same save marks "waiting at the plan gate" for the run page.
+    state.set_plan_draft(plan, "plan drafted: waiting at the plan gate")
     gate.show_plan(plan, issues)
     if generate:
         for n in casegen.coverage_notes(plan, bundle.all_text()):
@@ -430,6 +432,7 @@ def cmd_test(settings: Settings, task_id: int | str, case: str | None, env: str,
             if generate:
                 issues += casegen.check_generated(plan, casegen.task_sources(bundle, pack.facts))
             issues += _feature_checks(feature, plan, pack)
+            state.set_plan_draft(plan)                # the cards follow the updated plan
             gate.show_plan(plan, issues)
             gate.ask_batch(plan.requirements, ctx)
     if generate and draft is not None:
@@ -741,19 +744,26 @@ def cmd_rerun(settings: Settings, task_id: int | str, cases: str | None, src_run
                                skip_preflight=skip_preflight, run_anyway=run_anyway)
     pack = _pack_for_run(settings, plan)
     state = RunState.new(settings.runs_dir, task_id)
+    marked = False
     print(f"Rerunning {', '.join(c.id for c in plan.cases)} from {src.name}. Run folder: {state.dir}")
     from .preflight import gap_resolver as G
     if G.ask_accounts_each_run(pack):             # users are chosen every run, reruns included
         accts = [r for r in plan.requirements if r.kind == "account"]
         for r in accts:
             r.status, r.source, r.value = "missing", None, None
+        state.set_plan_draft(plan, "plan drafted: waiting at the plan gate")      # cards while the account questions are open
+        marked = True
         ctx = G.GapContext(pack=pack, env=plan.env, memory=open_memory(settings, pack), wiki_texts={}, task_text="")
         G.resolve(accts, ctx)
         gate.ask_batch(accts, ctx)
         if G.open_questions(accts):
             print("\nStill missing: " + ", ".join(r.key for r in G.open_questions(accts)) + ". Stopping before the run.")
+            state.checkpoint("stopped at plan gate: missing requirements", status="blocked")
             return 2
     plan = autofix(plan, pack=pack)
+    # Saved as plan_draft only: the plan is written after the approval below, so a rerun that stops at the gate has no
+    # approved plan on disk.
+    state.set_plan_draft(plan, None if marked else "plan drafted: waiting at the plan gate")
     gate.show_plan(plan, check_plan(plan, pack=pack))
     policy = from_pack(pack, plan.env, approver=gate.console_approver())
     sites = run_sites(policy, plan)
@@ -761,10 +771,11 @@ def cmd_rerun(settings: Settings, task_id: int | str, cases: str | None, src_run
           + ". If the app sends it anywhere else (like a payment page), I'll ask you first.")
     ok, pre = gate.plan_gate(plan, policy=policy, issues=check_plan(plan, pack=pack))
     if not ok:
+        state.checkpoint("user stopped at plan gate", status="stopped")
         return 1
     policy.preapprove(pre)
     run_sites(policy, plan)
-    state.set_plan(plan)
+    state.set_plan(plan)                          # approved: now it is the plan (this also drops plan_draft)
     state.data.update(approved=True, preapproved=pre, model=model_fingerprint(settings),
                       mode={"rerun_of": src.name, "cases": [c.id for c in plan.cases]})
     try:

@@ -22,7 +22,7 @@ from urllib.parse import parse_qs, unquote, urlparse
 from ..preflight.tracker import task_of_run, tracker_of
 from ..preflight import jira_oauth
 from . import settings_api
-from .plan_gate_view import plan_gate_view
+from .plan_gate_view import gate_plan_view
 
 ROOT = Path(__file__).resolve().parents[2]
 RUNS = ROOT / "runs"
@@ -451,9 +451,9 @@ def run_phase(st: dict, live: bool) -> str | None:
     """Where a run is before and around the plan gate, so the pill can say more than "running" or "new":
     fetching (state not written yet), planning (no plan yet), plan_gate (plan shown, waiting for the user),
     testing (plan approved), stopped_at_gate (not running, plan drafted but never approved). None otherwise.
-    The checkpoint "plan drafted: waiting at the plan gate" marks the gate: the plan itself is saved only after the
-    user has answered the gate's questions."""
-    at_gate = bool(st.get("plan")) or any(str(c.get("label", "")).startswith(GATE_MARKS)
+    The drafted plan is saved as plan_draft the moment it exists (plan only after the questions are answered), and the
+    checkpoint "plan drafted: waiting at the plan gate" marks the gate from then on."""
+    at_gate = bool(st.get("plan")) or bool(st.get("plan_draft")) or any(str(c.get("label", "")).startswith(GATE_MARKS)
                                           for c in st.get("checkpoints") or [])
     if live:
         if not st:
@@ -507,8 +507,9 @@ def run_detail(d: Path) -> dict:
     reports = [f.name for f in d.iterdir() if f.name.startswith(("report", "bug")) or f.suffix == ".md"]
     summary = run_summary(d)
     return {"summary": summary, "plan": st.get("plan"), "results": st.get("results"),
-            # the plan as cards, only while the run waits at the plan gate (None otherwise: the page shows the console text)
-            "gate": plan_gate_view(st.get("plan")) if summary.get("phase") == "plan_gate" else None,
+            # the plan as cards, only while the run waits at the requirement questions or the plan gate (None otherwise:
+            # the page shows the console text). plan_draft is the newest draft; plan is the fallback.
+            "gate": gate_plan_view(st) if summary.get("phase") == "plan_gate" else None,
             "preflight": st.get("preflight"),
             "values": st.get("values"), "checkpoints": st.get("checkpoints"), "ledger": st.get("ledger"),
             "compactions": st.get("compactions") or [], "case_ledgers": st.get("case_ledgers") or {},

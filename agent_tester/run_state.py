@@ -26,7 +26,18 @@ class RunState:
     # plan
     def set_plan(self, plan: TestPlan) -> None:
         self.data["plan"] = plan.model_dump(mode="json")
+        self.data.pop("plan_draft", None)          # the draft is only for showing the plan while it is being agreed
         self.save()
+
+    def set_plan_draft(self, plan: TestPlan, label: str | None = None) -> None:
+        """The plan as drafted, saved so the web page can show it while the requirement questions and the plan gate
+        are open. It lives under its own key on purpose: "plan" means agreed, and resume, rerun and the plan-only
+        drafts all trust it that way. Nothing reads plan_draft to run or resume; set_plan drops it."""
+        self.data["plan_draft"] = plan.model_dump(mode="json")
+        if label:
+            self.checkpoint(label)
+        else:
+            self.save()
 
     @property
     def plan(self) -> TestPlan | None:

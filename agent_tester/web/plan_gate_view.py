@@ -1,6 +1,7 @@
 """The plan as the web UI shows it at the plan gate: one entry per test case, in a fixed, bounded shape.
 
-The run's state.json already holds the drafted plan from the moment the gate asks for approval, but the page should
+The run's state.json holds the drafted plan as plan_draft from the moment it is drafted (so the cards show while the
+requirement questions are open and at the approval gate), and as plan once the questions are answered. The page should
 not depend on every field of a model-drafted plan being the right type. This turns the plan into plain lists and
 strings (text capped, wrong types dropped) and leaves out anything that is not meant to be read at the gate. It is
 app-agnostic: it never looks at what an app, a record or an environment is, and it carries no credentials.
@@ -75,3 +76,12 @@ def plan_gate_view(plan) -> dict | None:
             "generated": plan.get("cases_source") == "generated", "cases": cases, "total": len(plan["cases"]),
             "global_conflicts": _texts(plan.get("global_conflicts")), "data_to_create": _texts(plan.get("data_to_create")),
             "preapprovable_actions": _texts(plan.get("preapprovable_actions"), 80)}
+
+
+def gate_plan_view(state) -> dict | None:
+    """The cards for a run's state.json while it waits at the requirement questions or the plan gate: the newest draft
+    (plan_draft), else the saved plan. Read-only: nothing here writes state, and a draft that is not a readable plan
+    falls back to the saved plan or to None."""
+    if not isinstance(state, dict):
+        return None
+    return plan_gate_view(state.get("plan_draft")) or plan_gate_view(state.get("plan"))
